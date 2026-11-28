@@ -253,6 +253,26 @@ class IPCServerTests(unittest.TestCase):
         self.assertNotEqual(again['result']['items'][0]['record_id'],
                             resp['result']['items'][0]['record_id'])
 
+    def test_dossier_round_trip_keeps_notes_out_of_the_archive(self):
+        created=self.server.handle(request('dossier',action='create',name='Binder'))
+        dossier_id=created['result']['id']
+        self.assertEqual(dossier_id,1)
+        before=self.a.db.execute('SELECT body FROM messages WHERE hash=?',(self.h,)).fetchone()[0]
+        added=self.server.handle(request('dossier',action='add',dossier_id=dossier_id,
+                                         record_id=self.h,quote='Pinned',note='Noted'))
+        self.assertEqual(added['result']['position'],1)
+        shown=self.server.handle(request('dossier',action='show',dossier_id=dossier_id))
+        self.assertEqual(shown['result']['item_count'],1)
+        chrono=self.server.handle(request('dossier',action='chronology',
+                                          dossier_id=dossier_id))
+        self.assertEqual(chrono['result']['items'][0]['title'],'Silver invoice')
+        after=self.a.db.execute('SELECT body FROM messages WHERE hash=?',(self.h,)).fetchone()[0]
+        self.assertEqual(before,after)
+
+    def test_dossier_rejects_an_unknown_action(self):
+        resp=self.server.handle(request('dossier',action='shred'))
+        self.assertEqual(resp['error']['code'],'INVALID_PARAMS')
+
     def test_timeline_page_rejects_a_broken_cursor(self):
         resp=self.server.handle(request('timeline_page',cursor='nonsense'))
         self.assertEqual(resp['error']['code'],'INVALID_PARAMS')

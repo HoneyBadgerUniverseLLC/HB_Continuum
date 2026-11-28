@@ -138,6 +138,34 @@ class ThreadTests(unittest.TestCase):
             self.assertEqual(dispatch_module.main(
                 ['--archive', str(self.a.root), 'thread', first, '--json']), 0)
 
+    def test_context_includes_nearby_records_from_the_same_people(self):
+        import json
+        from hb_engine.facebook import import_files
+        first = self.a.ingest(message('Invoice', 'm1@example.invalid',
+                                      sender='alice@example.invalid'))
+        self.a.ingest(message('Re: Invoice', 'm2@example.invalid',
+                              reply_to='m1@example.invalid',
+                              sender='bob@example.invalid'))
+        chat = self.a.root.parent / 'messages/inbox/Invoice/message_1.json'
+        chat.parent.mkdir(parents=True)
+        chat.write_text(json.dumps({'title': 'Invoice', 'messages': [
+            {'sender_name': 'alice@example.invalid', 'timestamp_ms': 1678785400000,
+             'content': 'Invoice paid in full'}]}))
+        import_files([str(chat.parent.parent.parent)], self.a.root)
+        data = threads.context(self.a.db, self.a.root, first)
+        self.assertEqual(data['participants'],
+                         ['alice@example.invalid', 'bob@example.invalid'])
+        self.assertEqual(data['thread']['root'], first)
+        self.assertTrue(data['related'])
+        self.assertEqual(data['related'][0]['source'], 'facebook')
+
+    def test_context_reports_an_empty_window_for_an_undated_thread(self):
+        digest = self.a.ingest(message('Undated', 'm1@example.invalid',
+                                       date='not a date'))
+        data = threads.context(self.a.db, self.a.root, digest)
+        self.assertIsNone(data['window']['after'])
+        self.assertEqual(data['related'], [])
+
 
 class ThreadIngestTests(unittest.TestCase):
     def test_references_are_stored_at_ingest(self):

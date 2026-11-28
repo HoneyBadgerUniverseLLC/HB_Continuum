@@ -412,6 +412,35 @@ fn thread(state: State<AppState>, hash: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn thread_tree(
+    state: State<AppState>,
+    record: String,
+    window_days: Option<u32>,
+    context: Option<bool>,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "thread_tree",
+        json!({ "record": record, "window_days": window_days, "context": context }),
+    )
+}
+
+#[tauri::command]
+fn timeline_page(state: State<AppState>, params: Value) -> Result<Value, String> {
+    call(&state, "timeline_page", params)
+}
+
+#[tauri::command]
+fn entities(state: State<AppState>, params: Value) -> Result<Value, String> {
+    call(&state, "entities", params)
+}
+
+#[tauri::command]
+fn dossier(state: State<AppState>, params: Value) -> Result<Value, String> {
+    call(&state, "dossier", params)
+}
+
+#[tauri::command]
 fn timeline(
     state: State<AppState>,
     sender: Option<String>,
@@ -1071,7 +1100,8 @@ pub fn run() {
             intelligence_ask, conversation_list, conversation_create,
             conversation_get, conversation_delete, conversation_export,
             advanced_queries_list, advanced_query_get, advanced_query_save, advanced_query_delete,
-            message, thread, timeline, dashboard,
+            message, thread, thread_tree, timeline, timeline_page, dashboard,
+            entities, dossier,
             correspondents, relationships,
             record, verify, health,
             reindex, recover_orphans, migrate_status, backup, verify_backup, restore,

@@ -347,6 +347,63 @@ def _entities(root, params):
         conn.close()
 
 
+def _dossier(root, params):
+    """Dossier reads and investigator-authored writes, isolated from sources."""
+    from . import dossier as dossier_module
+    from .dispatch import Archive
+    from .research import Research
+    action = params.get('action', 'list')
+    archive = Archive(root)
+    research = Research(archive)
+    try:
+        if action == 'list':
+            return {'dossiers': dossier_module.list_dossiers(
+                research.db, params.get('workspace'))}
+        if action == 'show':
+            return dossier_module.get(research.db, int(params.get('dossier_id', 0)))
+        if action == 'chronology':
+            return dossier_module.chronology(research.db,
+                                             int(params.get('dossier_id', 0)),
+                                             archive.root)
+        if action == 'create':
+            return dossier_module.create(research.db, params.get('name', ''),
+                                         params.get('workspace', 'General'),
+                                         params.get('summary', ''))
+        if action == 'summary':
+            return dossier_module.set_summary(research.db,
+                                              int(params.get('dossier_id', 0)),
+                                              params.get('text', ''))
+        if action == 'add':
+            return dossier_module.add_item(
+                research.db, int(params.get('dossier_id', 0)),
+                params.get('source_type', 'email'), params.get('record_id', ''),
+                params.get('quote', ''), params.get('note', ''), params.get('tags', ''))
+        if action == 'update':
+            return dossier_module.update_item(
+                research.db, int(params.get('item_id', 0)), params.get('quote'),
+                params.get('note'), params.get('tags'))
+        if action == 'remove':
+            dossier_module.remove_item(research.db, int(params.get('item_id', 0)))
+            return {'removed': int(params.get('item_id', 0))}
+        if action == 'move':
+            return {'items': dossier_module.move_item(
+                research.db, int(params.get('item_id', 0)),
+                int(params.get('position', 1)))}
+        if action == 'export':
+            destination = params.get('out')
+            if not isinstance(destination, str) or not destination.strip():
+                raise IPCError('INVALID_PARAMS', 'export requires an output directory')
+            return dossier_module.export(research.db,
+                                         int(params.get('dossier_id', 0)),
+                                         archive.root, destination)
+        raise IPCError('INVALID_PARAMS', f'unknown dossier action: {action}')
+    except (KeyError, TypeError, ValueError) as exc:
+        raise IPCError('INVALID_PARAMS', str(exc)) from None
+    finally:
+        research.close()
+        archive.db.close()
+
+
 def _thread_tree(root, params):
     """Return the reconstructed conversation around one stored record."""
     from . import threads as thread_module
@@ -359,6 +416,10 @@ def _thread_tree(root, params):
         raise IPCError('INVALID_PARAMS', 'window_days must be an integer') from None
     conn = db_connect(str(Path(root).expanduser() / 'archive.sqlite3'), timeout=30)
     try:
+        if params.get('context'):
+            result = thread_module.context(conn, Path(root).expanduser(), record, window)
+            result['text'] = thread_module.render_text(result['thread'])
+            return result
         result = thread_module.tree(conn, record, window,
                                     Path(root).expanduser() / 'raw')
     except ValueError as exc:
@@ -1890,6 +1951,8 @@ class IPCServer:
                 return _result(request_id, _entities(self.root, params))
             if method == 'thread_tree':
                 return _result(request_id, _thread_tree(self.root, params))
+            if method == 'dossier':
+                return _result(request_id, _dossier(self.root, params))
             if method == 'create_archive':
                 path = params.get('path')
                 if not isinstance(path, str) or not path.strip():
