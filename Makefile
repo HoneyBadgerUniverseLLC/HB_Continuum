@@ -36,7 +36,7 @@ sidecar:
 
 desktop:
 	cd frontend && npm ci && npm run build
-	cd frontend && npx tauri build $(if $(TARGET),--target $(TARGET),) \
+	cd frontend && npm run tauri -- build $(if $(TARGET),--target $(TARGET),) \
 		--config src-tauri/tauri.bundle.conf.json
 
 install-cli:

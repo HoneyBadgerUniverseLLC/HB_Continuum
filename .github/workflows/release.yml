@@ -113,10 +113,12 @@ jobs:
         run: cd frontend && npm ci
       - name: Build the desktop bundles
         shell: bash
+        # `npm run tauri` changes to the repository root, so the --config path
+        # resolves the same way it does for local builds.
         run: |
           set -euo pipefail
           cd frontend
-          npx tauri build --target ${{ matrix.target }} \
+          npm run tauri -- build --target ${{ matrix.target }} \
             --config src-tauri/tauri.bundle.conf.json \
             --bundles ${{ matrix.bundles }}
       - uses: actions/upload-artifact@v4
