@@ -21,11 +21,17 @@ Downloads are the intended path for most people: no Python, Node or Rust
 required.
 
 1. Open the [releases page](https://github.com/James-HoneyBadger/HB_Continuum/releases)
-   and pick a bundle for your machine:
-   - **macOS Apple Silicon**: `.dmg`
-   - **Linux x86_64 / arm64**: `.AppImage` or `.deb`
-   - **Windows x86_64**: `.msi` or `.exe`
-   - **command line only**: `hb-continuum-cli-<platform>.tar.gz` / `.zip`
+   and pick a bundle for your machine. The v2.0.0 release published:
+   - **Linux x86_64 / arm64**: `.AppImage` and `.deb`
+   - **Windows x86_64**: `.msi` and `.exe`
+   - **command line only**: `hb-continuum-cli-linux-*.tar.gz`,
+     `hb-continuum-cli-windows-x86_64.zip`
+
+   **No macOS artefact exists for v2.0.0.** The macOS packaging jobs were
+   cancelled before they ran in every release attempt, so nothing is claimed for
+   macOS: build from source with `make sidecar && make desktop` (both work on
+   Apple Silicon) until a release actually contains a `.dmg`.
+
 2. Verify the download against the release's `SHA256SUMS.txt`:
 
    ```sh
@@ -38,8 +44,10 @@ required.
    ./scripts/install.sh --from-release v2.0.0
    ```
 
-The desktop bundles include a frozen engine sidecar with SQLCipher, PDF and
-DOCX extraction, keyring credential storage and the local-MCP server. The
+The published desktop bundles include a frozen engine sidecar with SQLCipher,
+PDF and DOCX extraction, keyring credential storage and the local-MCP server.
+Each release body lists the artefacts that run actually produced; treat that
+list, not the release notes, as the inventory of what exists. The
 first launch opens a three-step setup wizard: create or open an archive
 (encrypted or standard), a readiness dashboard for optional tools, and a first
 import. The release builds are unsigned and not notarised; your operating
