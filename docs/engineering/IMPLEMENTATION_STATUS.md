@@ -1,7 +1,7 @@
 # Implementation status — HB Continuum
 
 This file is the single source of truth for what exists in the released source.
-It is verified against the `v1.1.0` tag and is checked in CI by
+It is verified against the `v2.0.0` tag and is checked in CI by
 `scripts/check_doc_fidelity.py`, which fails when a release note claims a
 capability that is not recorded here.
 
@@ -62,6 +62,7 @@ the release was qualified, not what it contains.
 | RFC 5322 thread reconstruction with placeholder nodes | `threads-rfc` | Implemented | `tests/test_threads.py` |
 | Normalised-subject fallback with participant and window gates | `threads-subject-fallback` | Implemented | `tests/test_threads.py` |
 | Thread tree CLI (`dispatch.py thread`) and read-only IPC endpoint | `threads-cli` | Implemented | `tests/test_threads.py` |
+| Unbounded keyset timeline pagination across sources | `timeline-keyset` | Implemented | `tests/test_unified.py` |
 | Contextual story view: thread plus same-participant records in the window | `threads-context` | Implemented | `tests/test_threads.py` |
 | Threaded conversation reader with provenance badges and interleave toggle | `threads-ui` | Implemented | Frontend typecheck only; no automated UI coverage |
 | Structured dossiers with ordered pins, quotes, notes and tags | `dossiers` | Implemented | `tests/test_dossier.py` |
@@ -74,6 +75,13 @@ the release was qualified, not what it contains.
 | Structured JSONL/CSV log importer with explicit field mapping | `importer-log` | Implemented | `tests/test_importers.py` |
 | `dispatch.py import-auto` detection, dry-run preview and ingest | `import-auto` | Implemented | `tests/test_importers.py` |
 | Read-only stdio MCP server with allowlists, caps and audit log | `mcp-server` | Implemented | `tests/test_mcp_server.py` |
+| Guided first-run wizard with archive, readiness and first-import steps | `first-run-wizard` | Implemented | Frontend typecheck only; no automated UI coverage |
+| `preflight_check` capability, Ollama and disk report | `preflight-check` | Implemented | `tests/test_ipc.py` |
+| Encrypted archive creation from the desktop | `desktop-encrypted-create` | Experimental (flag-gated) | Requires `sqlcipher3` in the sidecar; `tests/test_ipc.py` |
+| Automated release workflow producing desktop bundles, CLI archives and SHA256SUMS | `release-workflow` | Implemented | `.github/workflows/release.yml`; build-verified only, not run-verified on a clean machine |
+| Batteries-included sidecar with a capability gate | `bundled-sidecar` | Implemented | `scripts/build_engine.py --smoke` |
+| `Makefile` and idempotent `scripts/install.sh` | `dev-ergonomics` | Implemented | `scripts/install.sh --from-source` round trip |
+| Hand-qualified Linux and Windows desktop bundles | `desktop-matrix` | Not yet committed | No clean-machine run has been performed |
 | Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
 | Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |
 | Opt-in local embeddings blended with FTS5 via RRF | `semantic-retrieval` | Experimental (flag-gated) | Requires `embeddings_enabled`, a loopback Ollama server and stored vectors; `tests/test_embeddings.py` |

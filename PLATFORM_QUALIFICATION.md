@@ -3,22 +3,25 @@
 What has actually been run, on what hardware, and what has not. Nothing here
 is inferred from a passing build on another platform.
 
-## Current status for `v1.1.0`
+## Current status for `v2.0.0`
 
 | Platform | Engine (Python) | Desktop shell | Status |
 | --- | --- | --- | --- |
 | macOS 14+, Apple Silicon | Qualified | Built and launched | **Qualified** |
 | macOS, Intel | Not tested locally | Not built | Unqualified |
-| Linux x86_64 | CI test suite only | Not built | Unqualified |
-| Windows x86_64 | CI test suite only | Not built | Unqualified |
+| Linux x86_64 | CI test suite only | Bundle built by CI, not launched by hand | Unqualified |
+| Linux arm64 | CI test suite only | Bundle built by CI, not launched by hand | Unqualified |
+| Windows x86_64 | CI test suite only | Bundle built by CI, not launched by hand | Unqualified |
 | Anything else | No | No | Unsupported |
 
 "Qualified" means the artefact was built on that platform, started, exercised
-through a representative workflow and left no stray process behind.
+through a representative workflow and left no stray process behind. A bundle
+produced by an automated workflow is **not** qualified: it proves the toolchain
+ran, not that the application works.
 
 ## What was verified on macOS Apple Silicon
 
-- 370 Python tests pass on Python 3.12 (`skipped=24` without `sqlcipher3`;
+- 571 Python tests pass on Python 3.12 (`skipped=24` without `sqlcipher3`;
   fewer with it), plus `mypy` clean over the configured file set.
 - PyInstaller engine sidecar builds and answers a smoke request.
 - Tauri debug build, then a native `.app` bundle containing the ARM64 sidecar.
@@ -30,19 +33,44 @@ through a representative workflow and left no stray process behind.
 ## What CI proves, and what it does not
 
 CI runs the Python suite on Ubuntu 3.12/3.13, macOS 3.13 and Windows 3.13, plus
-scheduler, engine-packaging, type-check, frontend build and CodeQL jobs. That
-proves the engine is portable. **It does not prove that a packaged desktop
-application works on Linux or Windows**, because no such package is built or
-launched.
+scheduler, engine-packaging, type-check, frontend build, documentation-fidelity
+and CodeQL jobs, and installs a real SQLCipher binding in the encryption job.
 
-## Why the desktop matrix is not in CI yet
+The release workflow (`.github/workflows/release.yml`) builds, on every
+`v*.*.*` tag:
 
-A Tauri build needs platform toolchains and system libraries (webkit2gtk on
-Linux, MSVC and WebView2 on Windows) and takes considerably longer than the
-current matrix. Adding it without running it once would create a job that
-either fails constantly or is silently non-blocking; neither is honest
-evidence. It should be added together with a packaged smoke test, in a change
-that can be reviewed on the results.
+| Artefact | Job | Proven by the workflow |
+| --- | --- | --- |
+| `.dmg` (macOS Apple Silicon) | `desktop` (macos-14) | Build, capability-gated sidecar smoke test |
+| `.AppImage` + `.deb` (Linux x86_64, arm64) | `desktop` (ubuntu-22.04 / -arm) | Build, capability-gated sidecar smoke test |
+| `.msi` + `.exe` (Windows x86_64) | `desktop` (windows-2022) | Build, capability-gated sidecar smoke test |
+| CLI archives (all four platforms) | `cli` | `--version`, import, search, health, IPC smoke |
+| `SHA256SUMS.txt` | `publish` | Checksums over every uploaded artefact |
+
+Each desktop job fails if the bundled sidecar is missing `sqlcipher3`, `pypdf`,
+`python-docx` or `keyring`, so a build that would ship a hollow "batteries
+included" claim cannot be published.
+
+What this does **not** prove: that the `.dmg`, `.AppImage`, `.deb`, `.msi` or
+`.exe` starts on a machine without Python, Node or Rust installed, or that the
+first-run wizard, SQLCipher unlock, PDF/DOCX extraction and dossier export work
+in that environment. Those require a clean-machine test, recorded below when it
+happens. Until then the matrix above stays "Unqualified" for Linux and Windows.
+
+## Capability verification performed locally
+
+Verified on macOS Apple Silicon against the v2.0.0 tree:
+
+- `dispatch.py capabilities` reports `sqlcipher`, `pypdf`, `docx`, `keyring`,
+  `ocr` (`tesseract`) and `pdf_page_rendering` (`pdftoppm`) status from the
+  running interpreter, and the bundled-sidecar build refuses to publish when a
+  required capability is missing.
+- `preflight_check` returns every wizard badge plus free/total disk space, and
+  degrades any missing tool to a warning with a copyable hint rather than an
+  error.
+- The OAuth2 loopback flow, MCP server, OCR path, streaming output and hybrid
+  retrieval are covered by automated tests, but no live provider authorization
+  or live model run is performed in CI.
 
 ## How to qualify a new platform
 
@@ -60,9 +88,13 @@ that can be reviewed on the results.
 
 ## Known packaging limits
 
-- The macOS bundle is unsigned and not notarized; Gatekeeper will warn.
+- Every bundle is unsigned and not notarized; Gatekeeper, SmartScreen and
+  AppArmor/SELinux policies will warn. There is no auto-update and no crash
+  reporting.
 - `LSMinimumSystemVersion` is generated, not independently verified.
-- No installer, no auto-update and no crash reporting exist.
+- The bundled sidecar is host-specific: build it on each target platform and
+  architecture (the release workflow does exactly that).
+- The Linux `.deb` declares its dependencies but has only been produced by CI.
 
 ## Known dependency advisory
 

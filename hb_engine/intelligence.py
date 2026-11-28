@@ -626,14 +626,19 @@ class OllamaClient:
         except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
             raise OllamaError(f'unexpected Ollama model list: {exc}') from None
 
-    def status(self, model=None):
+    def status(self, model=None, probe=False):
+        """Report readiness. ``probe`` checks the endpoint even when disabled.
+
+        The first-run wizard needs to know whether a local server and models
+        exist before the user turns AI on, so it passes ``probe=True``.
+        """
         result = {
             'enabled': self.enabled(model),
             'endpoint': self.prefs.get('ai_endpoint', ''),
             'model': model or self.prefs.get('ai_model', ''),
             'reachable': False, 'models': [], 'error': None,
         }
-        if not result['enabled']:
+        if not result['enabled'] and not probe:
             result['error'] = 'Local AI is disabled'
             return result
         try:

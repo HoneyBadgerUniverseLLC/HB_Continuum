@@ -269,6 +269,40 @@ class IPCServerTests(unittest.TestCase):
         after=self.a.db.execute('SELECT body FROM messages WHERE hash=?',(self.h,)).fetchone()[0]
         self.assertEqual(before,after)
 
+    def test_preflight_reports_capabilities_and_disk(self):
+        resp=self.server.handle(request('preflight_check'))
+        result=resp['result']
+        self.assertIn('capabilities',result)
+        self.assertIn('encryption',result['capabilities'])
+        self.assertIn('ollama',result['capabilities'])
+        self.assertTrue(result['checks'])
+        keys={check['key'] for check in result['checks']}
+        self.assertTrue({'sqlcipher','ocr','disk'} <= keys)
+        self.assertEqual(result['disk']['total_bytes'] > 0, True)
+
+    def test_preflight_warns_with_a_hint_instead_of_failing(self):
+        resp=self.server.handle(request('preflight_check'))
+        for check in resp['result']['checks']:
+            self.assertIn(check['status'],('ok','warn'))
+            if check['status']=='warn':
+                self.assertTrue(check['hint'])
+
+    def test_create_archive_rejects_a_bad_password_value(self):
+        resp=self.server.handle(request('create_archive',path=str(self.root/'new'),
+                                        password=12))
+        self.assertEqual(resp['error']['code'],'INVALID_PARAMS')
+
+    def test_create_archive_passes_the_password_through(self):
+        from unittest import mock
+        target=self.root/'encrypted-new'
+        with mock.patch('hb_engine.ipc._create_archive',
+                        return_value={'path': str(target), 'created': True,
+                                      'encrypted': True}) as patched:
+            resp=self.server.handle(request('create_archive',path=str(target),
+                                            password='correct horse battery'))
+        self.assertEqual(resp['result']['encrypted'],True)
+        patched.assert_called_once_with(str(target),'correct horse battery')
+
     def test_dossier_rejects_an_unknown_action(self):
         resp=self.server.handle(request('dossier',action='shred'))
         self.assertEqual(resp['error']['code'],'INVALID_PARAMS')
