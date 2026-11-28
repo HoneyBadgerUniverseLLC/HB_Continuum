@@ -11,7 +11,9 @@ Filters are applied in SQL where the schema supports them and re-checked in
 Python as a guard. Exact totals are available unless a tag filter is used,
 because tags live in the research overlay and are applied after ranking.
 """
+import base64
 import heapq
+import json
 import sqlite3
 from collections import deque
 from datetime import datetime, timezone
@@ -445,3 +447,194 @@ def validate_query(root, query):
     return {'valid': False,
             'message': f'{message}. Use quotes for phrases, * for a prefix, and uppercase '
                        'AND/OR/NOT for boolean expressions.'}
+
+
+TIMELINE_SOURCES = ('email', 'facebook', 'document')
+CATALOG_EPOCH = "CAST(strftime('%s', r.occurred_at) AS INTEGER)"
+
+
+def _encode_cursor(item):
+    raw = json.dumps({'t': item['timestamp'], 's': item['source'],
+                      'i': item['record_id']}, separators=(',', ':'))
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip('=')
+
+
+def _decode_cursor(cursor):
+    """Decode an opaque cursor into ``(timestamp, source, record_id)``."""
+    if cursor is None:
+        return None
+    if not isinstance(cursor, str) or not cursor:
+        raise ValueError('cursor must be an opaque non-empty string')
+    padded = cursor + '=' * (-len(cursor) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+        stamp, source, record = payload['t'], payload['s'], payload['i']
+    except (ValueError, KeyError, TypeError):
+        raise ValueError('cursor is not a valid timeline position') from None
+    if stamp is not None and (not isinstance(stamp, int) or isinstance(stamp, bool)):
+        raise ValueError('cursor is not a valid timeline position')
+    if not isinstance(source, str) or not isinstance(record, str):
+        raise ValueError('cursor is not a valid timeline position')
+    return (None if stamp is None else int(stamp), source, record)
+
+
+def _cursor_clause(stamp_column, source_expression, record_column, cursor, descending):
+    """WHERE fragment selecting rows strictly after *cursor* in timeline order.
+
+    Ordering is timestamp (descending by default, undated last), then source,
+    then record id. Undated rows only become reachable once the cursor has
+    moved past every dated row.
+    """
+    if cursor is None:
+        return '', []
+    stamp, source, record = cursor
+    if stamp is None:
+        return (f'({stamp_column} IS NULL AND ({source_expression}>? OR '
+                f'({source_expression}=? AND {record_column}>?)))',
+                [source, source, record])
+    comparison = '<' if descending else '>'
+    return (f'({stamp_column}{comparison}? OR ({stamp_column}=? AND {source_expression}>?) '
+            f'OR ({stamp_column}=? AND {source_expression}=? AND {record_column}>?) '
+            f'OR {stamp_column} IS NULL)',
+            [stamp, stamp, source, stamp, source, record])
+
+
+def _timeline_email(root, cursor, limit, descending, sender, after, before,
+                    exclude_disabled):
+    path = Path(root) / 'archive.sqlite3'
+    if not path.is_file():
+        return []
+    from .dispatch import _visible_message_filter
+    conn = db_connect(str(path), timeout=30)
+    conn.execute('PRAGMA query_only=ON')
+    try:
+        visibility, visibility_params = _visible_message_filter(conn, exclude_disabled)
+        clauses = []
+        params = []
+        if visibility:
+            clauses.append(visibility)
+            params.extend(visibility_params)
+        if sender:
+            clauses.append('m.sender=?')
+            params.append(sender)
+        if after is not None:
+            clauses.append('m.sort_ts>=?')
+            params.append(int(after))
+        if before is not None:
+            clauses.append('m.sort_ts<?')
+            params.append(int(before))
+        keyset, values = _cursor_clause('m.sort_ts', "'email'", 'm.hash', cursor,
+                                       descending)
+        if keyset:
+            clauses.append(keyset)
+            params.extend(values)
+        if cursor is not None and cursor[0] is None:
+            clauses.append('m.sort_ts IS NULL')
+        direction = 'DESC' if descending else 'ASC'
+        sql = ('SELECT m.hash, m.subject, m.sender, m.date, m.sort_ts FROM messages m '
+               + ('WHERE ' + ' AND '.join(clauses) + ' ' if clauses else '')
+               + f'ORDER BY m.sort_ts IS NULL, m.sort_ts {direction}, m.hash ASC '
+                 'LIMIT ?')
+        params.append(limit + 1)
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+    return [{'source': 'email', 'record_id': digest, 'hash': digest,
+             'kind': 'message', 'title': subject or '', 'actor': actor or '',
+             'date': date or '', 'timestamp': stamp}
+            for digest, subject, actor, date, stamp in rows]
+
+
+def _timeline_catalog(root, cursor, limit, descending, sender, after, before,
+                      sources):
+    path = Path(root) / 'catalog.sqlite3'
+    if not path.is_file() or not sources:
+        return []
+    conn = db_connect(str(path), timeout=30)
+    conn.execute('PRAGMA query_only=ON')
+    try:
+        marks = ','.join('?' for _ in sources)
+        clauses = [f'r.source_type IN ({marks})']
+        params = list(sources)
+        if sender:
+            clauses.append('r.actor=?')
+            params.append(sender)
+        if after is not None:
+            clauses.append(f'{CATALOG_EPOCH}>=?')
+            params.append(int(after))
+        if before is not None:
+            clauses.append(f'{CATALOG_EPOCH}<?')
+            params.append(int(before))
+        keyset, values = _cursor_clause(CATALOG_EPOCH, 'r.source_type',
+                                        'r.record_id', cursor, descending)
+        if keyset:
+            clauses.append(keyset)
+            params.extend(values)
+        direction = 'DESC' if descending else 'ASC'
+        sql = ('SELECT r.record_id, r.source_type, r.source_key, r.record_kind, '
+               f'r.actor, r.occurred_at, {CATALOG_EPOCH} AS epoch FROM records r '
+               'WHERE ' + ' AND '.join(clauses) +
+               f' ORDER BY epoch IS NULL, epoch {direction}, r.source_type ASC, '
+               'r.record_id ASC LIMIT ?')
+        params.append(limit + 1)
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+    return [{'source': source, 'record_id': record, 'hash': None, 'kind': kind,
+             'title': key or '', 'actor': actor or '', 'date': occurred or '',
+             'timestamp': stamp}
+            for record, source, key, kind, actor, occurred, stamp in rows]
+
+
+def _timeline_key(item, descending):
+    stamp = item['timestamp']
+    if stamp is None:
+        return (1, 0, item['source'], item['record_id'])
+    return (0, -stamp if descending else stamp, item['source'], item['record_id'])
+
+
+def timeline_page(root, cursor=None, limit=100, order='desc',
+                  sources=TIMELINE_SOURCES, sender=None, after=None, before=None,
+                  exclude_disabled=False):
+    """One deterministic keyset page of the merged cross-source timeline.
+
+    Ordering is ``(normalized timestamp, source, record id)`` - newest first by
+    default, undated records last - so a page boundary is a position rather than
+    an offset. No entry is skipped or repeated and no total row cap applies.
+    """
+    if order not in ('asc', 'desc'):
+        raise ValueError('order must be asc or desc')
+    try:
+        size = int(limit)
+    except (TypeError, ValueError):
+        raise ValueError('limit must be an integer') from None
+    if size < 1:
+        raise ValueError('limit must be at least 1')
+    for name, value in (('after', after), ('before', before)):
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+            raise ValueError(f'{name} must be a UTC epoch integer')
+    if sender is not None and not isinstance(sender, str):
+        raise ValueError('sender must be a string')
+    resolved = _decode_cursor(cursor)
+    descending = order == 'desc'
+    selected = [source for source in (sources or TIMELINE_SOURCES)
+                if source in TIMELINE_SOURCES]
+    disabled_catalog: set[str] = set()
+    if exclude_disabled:
+        _, disabled_catalog = _disabled_sources(root)
+    entries = []
+    if 'email' in selected:
+        entries.extend(_timeline_email(root, resolved, size, descending, sender,
+                                       after, before, exclude_disabled))
+    catalog_sources = [source for source in selected
+                       if source in CATALOG_SOURCES and source not in disabled_catalog]
+    if catalog_sources:
+        entries.extend(_timeline_catalog(root, resolved, size, descending, sender,
+                                         after, before, catalog_sources))
+    entries.sort(key=lambda item: _timeline_key(item, descending))
+    page = entries[:size]
+    has_more = len(entries) > size
+    return {'items': page,
+            'next_cursor': _encode_cursor(page[-1]) if page and has_more else None,
+            'has_more': has_more,
+            'order': order}

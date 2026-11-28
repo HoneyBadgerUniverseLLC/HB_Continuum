@@ -503,6 +503,24 @@ def _timeline(root, sender=None, limit=100, offset=0, order='asc', after=None, b
         entries = entries[offset:offset + limit]
     return entries
 
+def _timeline_page(root, params):
+    """Deterministic keyset page of the merged timeline, without a row cap."""
+    from .unified import timeline_page
+    base = Path(root)
+    if not (base / 'archive.sqlite3').is_file():
+        raise IPCError('ARCHIVE_NOT_AVAILABLE',
+                       'The selected archive has no archive.sqlite3')
+    sources = _timeline_sources(params.get('sources'))
+    try:
+        return timeline_page(
+            base, params.get('cursor'), params.get('limit', 100),
+            params.get('order', 'desc'), tuple(sources), params.get('sender'),
+            params.get('after'), params.get('before'),
+            _hide_disabled_sources(base))
+    except ValueError as exc:
+        raise IPCError('INVALID_PARAMS', str(exc)) from None
+
+
 def _dashboard(root):
     """Operational and historical summary. Every figure has one definition.
 
@@ -1929,6 +1947,8 @@ class IPCServer:
                     self.root, params.get('sender'), params.get('limit', 100),
                     params.get('offset', 0), params.get('order', 'asc'),
                     params.get('after'), params.get('before'), params.get('sources')))
+            if method == 'timeline_page':
+                return _result(request_id, _timeline_page(self.root, params))
             if method == 'dashboard':
                 return _result(request_id, _dashboard(self.root))
             if method == 'correspondents':
