@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME:-${{ github.event.inputs.tag }}}"
+          tag="${{ inputs.tag || github.ref_name }}"
           out="dist/${{ matrix.artifact }}"
           mkdir -p "$out"
           cp dist/hb-engine* "$out"/
@@ -160,20 +160,33 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
         run: |
-          set -euo pipefail
-          tag="${TAG:-${{ github.event.inputs.tag }}}"
+          set -uo pipefail
+          tag="$TAG"
           notes="docs/releases/${tag}.md"
-          present="$(cd dist && ls -1 *.zip *.tar.gz *.dmg *.AppImage *.deb *.msi *.exe 2>/dev/null || true)"
+          mapfile -t present < <(cd dist && find . -maxdepth 1 -type f \
+            \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.dmg' \
+               -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' \
+               -o -name '*.exe' \) | sed 's|^\./||' | sort)
+          expected_desktop=('*.dmg' '*.AppImage' '*.deb' '*.msi' '*.exe')
+          missing=()
+          for pattern in "${expected_desktop[@]}"; do
+            found=0
+            for name in "${present[@]:-}"; do
+              case "$name" in $pattern) found=1 ;; esac
+            done
+            if [ "$found" = 0 ]; then missing+=("$pattern"); fi
+          done
           {
             if [ -f "$notes" ]; then cat "$notes"; else echo "Release $tag"; fi
             echo
-            echo "## Artefacts actually published"
+            echo "## Artefacts published by this run"
             echo
-            if [ -n "$present" ]; then
+            if [ "${#present[@]}" -gt 0 ]; then
               echo '```'
-              echo "$present"
+              printf '%s\n' "${present[@]}"
               echo 'SHA256SUMS.txt'
               echo '```'
             else
@@ -181,15 +194,25 @@ jobs:
             fi
             echo
             echo "Verify each file against \`SHA256SUMS.txt\` before installing."
-            echo "Only the artefacts listed above exist; any platform absent from this"
-            echo "list was not built by this run, whatever the release notes describe."
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo
+              echo "### Not built by this run"
+              echo
+              echo "The packaging job for each pattern below did not produce a file:"
+              echo
+              for pattern in "${missing[@]}"; do echo "- \`$pattern\`"; done
+              echo
+              echo "Nothing is claimed for those platforms here. The release notes above"
+              echo "describe what the project intends to build; this list is what exists."
+            fi
           } > body.md
-          files="${present:-}"
-          if [ -n "$files" ]; then
-            gh release create "$tag" --title "$tag" --notes-file body.md \
-              $files dist/SHA256SUMS.txt \
-              || gh release upload "$tag" $files dist/SHA256SUMS.txt --clobber
+          cat body.md
+          args=()
+          for name in "${present[@]:-}"; do args+=("dist/$name"); done
+          if [ -f dist/SHA256SUMS.txt ]; then args+=("dist/SHA256SUMS.txt"); fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$tag" --notes-file body.md
+            if [ "${#args[@]}" -gt 0 ]; then gh release upload "$tag" "${args[@]}" --clobber; fi
           else
-            gh release create "$tag" --title "$tag" --notes-file body.md \
-              || gh release edit "$tag" --notes-file body.md
+            gh release create "$tag" --title "$tag" --notes-file body.md "${args[@]}"
           fi
