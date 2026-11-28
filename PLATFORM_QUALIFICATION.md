@@ -7,11 +7,11 @@ is inferred from a passing build on another platform.
 
 | Platform | Engine (Python) | Desktop shell | Status |
 | --- | --- | --- | --- |
-| macOS 14+, Apple Silicon | Qualified | Built and launched | **Qualified** |
+| macOS 14+, Apple Silicon | Qualified | Built and launched locally; no CI artefact | **Qualified (source build)** |
 | macOS, Intel | Not tested locally | Not built | Unqualified |
-| Linux x86_64 | CI test suite only | Bundle built by CI, not launched by hand | Unqualified |
-| Linux arm64 | CI test suite only | Bundle built by CI, not launched by hand | Unqualified |
-| Windows x86_64 | CI test suite only | Bundle built by CI, not launched by hand | Unqualified |
+| Linux x86_64 | CI test suite only | `.AppImage` + `.deb` built by CI, not launched by hand | Unqualified |
+| Linux arm64 | CI test suite only | `.AppImage` + `.deb` built by CI, not launched by hand | Unqualified |
+| Windows x86_64 | CI test suite only | `.msi` + `.exe` built by CI, not launched by hand | Unqualified |
 | Anything else | No | No | Unsupported |
 
 "Qualified" means the artefact was built on that platform, started, exercised
@@ -56,6 +56,23 @@ What this does **not** prove: that the `.dmg`, `.AppImage`, `.deb`, `.msi` or
 first-run wizard, SQLCipher unlock, PDF/DOCX extraction and dossier export work
 in that environment. Those require a clean-machine test, recorded below when it
 happens. Until then the matrix above stays "Unqualified" for Linux and Windows.
+
+## What v2.0.0 actually published
+
+| Expected | Published | Note |
+| --- | --- | --- |
+| `.dmg` (macOS arm64) | **No** | Both macOS jobs were cancelled while queued, before any step ran |
+| macOS CLI archive | **No** | Same cancellation |
+| `.AppImage`, `.deb` (Linux x86_64) | Yes | Built and capability-smoke-tested |
+| `.AppImage`, `.deb` (Linux arm64) | Yes | Built and capability-smoke-tested |
+| `.msi`, `.exe` (Windows x86_64) | Yes | Built and capability-smoke-tested |
+| CLI archives (Linux x86_64, Linux arm64, Windows) | Yes | Built and smoke-tested |
+| `SHA256SUMS.txt` | Yes | Covers every published file |
+
+The release body is generated from the files that exist, so it names any pattern
+the run did not produce. Reproduce the macOS gap by checking whether the
+`desktop (macos-14)` and `cli (macos-14)` jobs executed at all: a cancelled
+queued job is an infrastructure fact, not a passing test.
 
 ## Capability verification performed locally
 
