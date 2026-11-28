@@ -240,6 +240,18 @@ class IPCServerTests(unittest.TestCase):
         resp=self.server.handle(request('thread',hash=reply))
         self.assertEqual({m['hash'] for m in resp['result']['messages']},{self.h,reply})
 
+    def test_thread_tree_returns_the_reconstructed_tree(self):
+        reply=self.a.ingest(b'From: b@example.invalid\r\nSubject: Re: invoice\r\n'
+                            b'Message-ID: <reply@example.invalid>\r\nIn-Reply-To: <test@example.invalid>\r\n\r\nReply.\r\n')
+        resp=self.server.handle(request('thread_tree',record=reply))
+        self.assertEqual(resp['result']['root'],self.h)
+        self.assertEqual(resp['result']['node']['children'][0]['hash'],reply)
+        self.assertIn('[rfc]',resp['result']['text'])
+
+    def test_thread_tree_rejects_an_unknown_record(self):
+        resp=self.server.handle(request('thread_tree',record='0'*64))
+        self.assertEqual(resp['error']['code'],'NOT_FOUND')
+
     def test_record(self):
         from hb_engine.facebook import import_files
         from hb_engine.catalog import Catalog

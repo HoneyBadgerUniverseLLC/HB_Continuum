@@ -59,6 +59,9 @@ the release was qualified, not what it contains.
 | Deterministic entity registry with aliases, mentions and queries | `entities` | Implemented | `tests/test_entities.py` |
 | Entity build/list/merge/split/verify CLI and IPC endpoint | `entities-cli` | Implemented | `tests/test_entities.py` |
 | Entity workspace in the desktop interface | `entities-ui` | Not yet committed | No code in the tag |
+| RFC 5322 thread reconstruction with placeholder nodes | `threads-rfc` | Implemented | `tests/test_threads.py` |
+| Normalised-subject fallback with participant and window gates | `threads-subject-fallback` | Implemented | `tests/test_threads.py` |
+| Thread tree CLI (`dispatch.py thread`) and read-only IPC endpoint | `threads-cli` | Implemented | `tests/test_threads.py` |
 | MBOX export with manifest and overwrite protection | `mbox-export` | Implemented | `tests/test_mbox.py` |
 | Incremental IMAP synchronization via a UID watermark | `incremental-sync` | Implemented | `tests/test_dispatch.py` |
 | Per-folder IMAP state with coverage counts and UIDVALIDITY reset | `folder-coverage` | Implemented | `tests/test_dispatch.py` |

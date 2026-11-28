@@ -347,6 +347,28 @@ def _entities(root, params):
         conn.close()
 
 
+def _thread_tree(root, params):
+    """Return the reconstructed conversation around one stored record."""
+    from . import threads as thread_module
+    record = params.get('record')
+    if not isinstance(record, str) or not record.strip():
+        raise IPCError('INVALID_PARAMS', 'thread requires a record hash')
+    try:
+        window = int(params.get('window_days', 30))
+    except (TypeError, ValueError):
+        raise IPCError('INVALID_PARAMS', 'window_days must be an integer') from None
+    conn = db_connect(str(Path(root).expanduser() / 'archive.sqlite3'), timeout=30)
+    try:
+        result = thread_module.tree(conn, record, window,
+                                    Path(root).expanduser() / 'raw')
+    except ValueError as exc:
+        raise IPCError('NOT_FOUND', str(exc)) from None
+    finally:
+        conn.close()
+    result['text'] = thread_module.render_text(result)
+    return result
+
+
 def _acknowledge_boundary_notice(root):
     """Record that the user accepted the encryption boundary notice.
 
@@ -1848,6 +1870,8 @@ class IPCServer:
                 return _result(request_id, _acknowledge_boundary_notice(self.root))
             if method == 'entities':
                 return _result(request_id, _entities(self.root, params))
+            if method == 'thread_tree':
+                return _result(request_id, _thread_tree(self.root, params))
             if method == 'create_archive':
                 path = params.get('path')
                 if not isinstance(path, str) or not path.strip():

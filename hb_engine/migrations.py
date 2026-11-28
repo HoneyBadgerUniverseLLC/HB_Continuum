@@ -150,6 +150,39 @@ ARCHIVE_V8 = (
     'ON sync_checkpoints(account_id, folder_name, id DESC)',
 )
 
+def _backfill_message_references(db, root):
+    """Read the References header from stored originals, once."""
+    if root is None:
+        return
+    raw = Path(root) / 'raw'
+    updates = []
+    for digest, in db.execute('SELECT hash FROM messages').fetchall():
+        path = raw / f'{digest}.eml'
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            with path.open('rb') as handle:
+                head = handle.read(65536)
+        except OSError:
+            continue
+        text = head.decode('utf-8', 'replace')
+        marker = '\nreferences:'
+        lowered = text.lower()
+        index = lowered.find(marker)
+        value = ''
+        if index != -1:
+            start = index + len(marker)
+            end = lowered.find('\n', start)
+            value = text[start:end if end != -1 else None].strip()
+        updates.append((value, digest))
+    db.executemany('UPDATE messages SET references_text=? WHERE hash=?', updates)
+
+
+ARCHIVE_V10 = (
+    'ALTER TABLE messages ADD COLUMN references_text TEXT',
+    _backfill_message_references,
+)
+
 ARCHIVE_V9 = (
     'CREATE TABLE IF NOT EXISTS entities('
     'entity_id INTEGER PRIMARY KEY AUTOINCREMENT, canonical_name TEXT NOT NULL, '
@@ -338,7 +371,8 @@ MIGRATIONS = {
     'archive': {1: ARCHIVE_V1, 2: ARCHIVE_V2, 3: ARCHIVE_V3, 4: ARCHIVE_V4,
                 5: ARCHIVE_V5, 6: ARCHIVE_V6, 7: ARCHIVE_V7,
                 8: ARCHIVE_V8,
-                9: ARCHIVE_V9},
+                9: ARCHIVE_V9,
+                10: ARCHIVE_V10},
     'research': {1: RESEARCH_V1, 2: RESEARCH_V2, 3: RESEARCH_V3, 4: RESEARCH_V4,
                  5: RESEARCH_V5, 6: RESEARCH_V6},
     'catalog': {1: CATALOG_V1, 2: CATALOG_V2, 3: CATALOG_V3, 4: CATALOG_V4,
