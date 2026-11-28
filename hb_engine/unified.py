@@ -26,7 +26,9 @@ SNIPPET_LEN = 200
 RRF_K = 60
 CATALOG_KINDS = ('post', 'comment', 'message', 'event', 'media', 'reaction',
                  'document')
-CATALOG_SOURCES = ('facebook', 'document')
+CATALOG_SOURCES = ('facebook', 'document', 'calendar', 'log')
+CATALOG_SOURCE_LABELS = {'facebook': 'Facebook', 'document': 'Document',
+                         'calendar': 'Calendar', 'log': 'Log'}
 
 def _timestamp(value):
     if not value:

@@ -60,6 +60,7 @@ without a fix, whichever comes first.
 - Import and export integrity: hashing, verification, restore paths.
 - The Tauri IPC boundary (`src-tauri/`, `hb_engine/ipc.py`), including request
   validation.
+- The read-only local MCP server (`hb_engine/mcp_server.py`) and its audit log.
 
 ## Out of scope
 
@@ -92,6 +93,44 @@ available it refuses to store a password unless
 `--allow-insecure-credential-fallback` is passed; that fallback encrypts the
 password with a key kept beside it in the archive directory, so it defends
 against casual inspection and accidental copying only.
+
+## Local MCP server: threat boundaries
+
+`dispatch.py --archive <path> mcp-serve` exposes a bounded read-only view of one
+archive to an external AI tool over stdin/stdout (JSON-RPC 2.0, standard library
+only). The exact boundaries are:
+
+- **Read-only by construction.** Every database is opened with the
+  `file:...?mode=ro` URI and `PRAGMA query_only=ON`. There is no write path in
+  the server, no migration call, and a missing `archive.sqlite3` is refused
+  rather than created. A client cannot add, edit, delete, re-index or migrate
+  archive state through this interface.
+- **No network listener.** Transport is the stdio pipe of a process the user
+  started. The server never binds a port, never redirects, and never fetches a
+  URL, so nothing is reachable from another machine.
+- **Bounded payloads.** At most 25 rows per call, 600 characters of snippet and
+  200 characters of title per record, and a 64 KiB cap on the encoded response.
+  An oversized response is replaced with a truncation notice instead of being
+  streamed.
+- **Optional scope restriction.** `--collection <name>` and
+  `--dossier <id>` (each repeatable) restrict results to those evidence sets.
+  When either is supplied, record-metadata and thread reads for records outside
+  the allowlist are refused.
+- **Untrusted-data delimiters.** Thread text returned to a client is wrapped in
+  the same explicit untrusted-data boundary that `intelligence.py` uses for
+  prompts, and every tool result is flagged `untrusted: true`, so a downstream
+  model is told the archive text is evidence rather than instructions.
+- **Append-only audit log.** Every tool invocation appends one JSON line with
+  the timestamp, tool name, query parameters, record identifiers and outcome to
+  `mcp-audit.log` (or `--audit-log <path>`). The log lives beside the archive
+  database, outside the database itself, and outside the encryption boundary -
+  treat it as readable metadata, not as secret storage.
+
+What this interface does not do: it does not authenticate the client (any local
+process that can run it can use it), it does not sanitise text for a specific
+model's prompt format beyond the delimiters, and it does not stop a model from
+quoting archive text in its own output. Point it at an allowlist and read the
+audit log if you need to know what was accessed.
 
 ## Preparing a review
 
