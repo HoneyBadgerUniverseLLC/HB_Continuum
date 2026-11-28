@@ -149,6 +149,19 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Flatten the downloaded bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          # download-artifact preserves each artefact's internal directory
+          # structure, so bundle files arrive nested several levels deep.
+          find . -mindepth 2 -type f \
+            \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \
+               -o -name '*.msi' -o -name '*.exe' -o -name '*.zip' \
+               -o -name '*.tar.gz' \) -exec mv -f {} . \;
+          find . -mindepth 1 -type d -empty -delete || true
+          ls -1
       - name: Build SHA256SUMS.txt
         run: |
           set -euo pipefail
