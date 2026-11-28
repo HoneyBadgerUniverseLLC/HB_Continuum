@@ -27,7 +27,7 @@ MAX_LEAF_MATCHES = 200_000
 RRF_K = 60
 CATALOG_KINDS = ('post', 'comment', 'message', 'event', 'media', 'reaction',
                  'document')
-CATALOG_SOURCES = ('facebook', 'document')
+CATALOG_SOURCES = ('facebook', 'document', 'calendar', 'log')
 
 
 def _catalog_sources(sources):
@@ -452,10 +452,11 @@ def _catalog_items(root, keys):
     try:
         for chunk in _chunks(keys):
             placeholders = ','.join('?' for _ in chunk)
+            source_marks = ','.join('?' for _ in CATALOG_SOURCES)
             rows = conn.execute(
                 'SELECT record_id,source_type,source_key,record_kind,actor,'
                 'occurred_at,substr(body,1,200) FROM records '
-                f'WHERE source_type IN (?,?) AND record_id IN ({placeholders})',
+                f'WHERE source_type IN ({source_marks}) AND record_id IN ({placeholders})',
                 (*CATALOG_SOURCES, *chunk))
             for record_id, source_type, source_key, kind, actor, occurred, body in rows:
                 items[('catalog', record_id)] = {
