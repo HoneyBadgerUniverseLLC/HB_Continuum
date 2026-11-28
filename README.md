@@ -15,20 +15,54 @@ optional local artificial intelligence. Development is iterative and driven by
 practical use. Features are introduced when they can be implemented, tested and
 maintained responsibly.
 
+## Install a prebuilt release
+
+Downloads are the intended path for most people: no Python, Node or Rust
+required.
+
+1. Open the [releases page](https://github.com/James-HoneyBadger/HB_Continuum/releases)
+   and pick a bundle for your machine:
+   - **macOS Apple Silicon**: `.dmg`
+   - **Linux x86_64 / arm64**: `.AppImage` or `.deb`
+   - **Windows x86_64**: `.msi` or `.exe`
+   - **command line only**: `hb-continuum-cli-<platform>.tar.gz` / `.zip`
+2. Verify the download against the release's `SHA256SUMS.txt`:
+
+   ```sh
+   sha256sum -c SHA256SUMS.txt --ignore-missing
+   ```
+
+3. Install the desktop app, or the CLI without touching system Python:
+
+   ```sh
+   ./scripts/install.sh --from-release v2.0.0
+   ```
+
+The desktop bundles include a frozen engine sidecar with SQLCipher, PDF and
+DOCX extraction, keyring credential storage and the local-MCP server. The
+first launch opens a three-step setup wizard: create or open an archive
+(encrypted or standard), a readiness dashboard for optional tools, and a first
+import. The release builds are unsigned and not notarised; your operating
+system will ask you to confirm them.
+
 ## Status
 
-**Current release: [v1.1.0](https://github.com/James-HoneyBadger/HB_Continuum/releases/tag/v1.1.0).**
-This is a stable source release for personal use, published without a signed or
-notarized installer. The native desktop application is qualified on **macOS
-Apple Silicon only**; Linux and Windows packaged builds are neither produced nor
-claimed.
+**Current release: [v2.0.0](https://github.com/James-HoneyBadger/HB_Continuum/releases/tag/v2.0.0).**
 
-This release adds incremental IMAP synchronization with per-folder coverage,
-run checkpoints, OAuth2 for providers that refuse passwords, provider presets,
-MBOX import and export, and verified migration snapshots. It does not add OCR,
-streaming AI output, semantic retrieval, entity graphs, dossiers or installers.
-See the [implementation status](docs/engineering/IMPLEMENTATION_STATUS.md) for
-what exists and the [roadmap](docs/ROADMAP.md) for what does not.
+The v2.0.0 line adds cross-source entity resolution, thread and story
+reconstruction, unbounded keyset timelines, structured dossiers with
+self-contained HTML evidence binders, pluggable static takeout importers, a
+read-only local MCP server, optional OCR, streamed local AI output, opt-in
+hybrid retrieval, and turnkey desktop packaging.
+
+The core engine remains Python standard library only, and the desktop bundles
+are produced by automated release workflows for macOS Apple Silicon, Linux
+x86_64/arm64 and Windows x86_64 - which is not the same as hand-qualified
+hardware testing. Read
+[PLATFORM_QUALIFICATION.md](PLATFORM_QUALIFICATION.md) for exactly what has
+been exercised where, and
+[implementation status](docs/engineering/IMPLEMENTATION_STATUS.md) for the
+per-feature record of what exists, what is flag-gated and what does not exist.
 
 ## Getting the source
 
@@ -50,11 +84,24 @@ issue for a suspected vulnerability.
   integrity verification and read-only retrieval.
 - Imports user-obtained Facebook JSON exports and local documents without
   modifying the originals.
-- Provides unified full-text search, timelines, source coverage, collections,
-  a research journal and archive reports.
+- Provides unified full-text search, unbounded cursor-paginated timelines,
+  source coverage, collections, a research journal and archive reports.
+- Resolves identities across sources (email senders, Facebook participants,
+  contacts) with deterministic clustering, verified versus heuristic aliases,
+  and human merge/split/verify controls.
+- Reconstructs conversations from RFC 5322 headers with visible placeholder gaps
+  and a clearly labelled subject fallback, plus a context view of what else was
+  happening with the same people.
+- Builds structured dossiers whose investigator notes stay separate from
+  immutable sources, and exports a self-contained HTML binder with verified
+  copies and a `MANIFEST.sha256`.
+- Imports static takeout exports with one interface: `.mbox`, Facebook JSON,
+  documents, `.ics` calendars, `.vcf` contacts and structured JSONL/CSV logs.
+- Offers a read-only local MCP server for external AI tools, with allowlists,
+  row caps and an append-only audit log.
 - Supports bounded historical research with source-linked evidence and
-  validated citations. Local AI through Ollama is optional and disabled by
-  default.
+  validated citations. Local AI through Ollama is optional, disabled by default,
+  streams its output, and can be combined with opt-in local embeddings.
 - Supports SQLCipher-encrypted databases for new archives, explicit
   plaintext-to-encrypted migration and verified encrypted backups.
 - Keeps the primary workflow local: no telemetry, advertising, subscription or
@@ -71,15 +118,17 @@ records, disputes, family history, project research and provider migration.
 
 ## Requirements
 
-- Python 3.12 or newer with SQLite FTS5 support.
-- Node.js 22+ and Rust only when building the Tauri desktop shell.
-- Optional local packages for additional capabilities:
-  - `sqlcipher3` for encrypted databases;
-  - `pypdf` and `python-docx` for PDF and DOCX text extraction;
-  - `keyring`/`cryptography` where supported for credential storage.
+Running a prebuilt release needs nothing else. Building from source needs:
 
-The core engine uses the Python standard library. Tkinter is only needed for
-the legacy Tk workstation.
+- Python 3.12 or newer with SQLite FTS5 support (standard library only for the
+  engine; `requirements-core.txt` is intentionally empty of dependencies).
+- Node.js 20+ and Rust (stable) only to build the Tauri desktop shell.
+- Optional local packages for extra capabilities, all import-guarded:
+  `sqlcipher3` (encrypted archives), `pypdf` and `python-docx` (PDF/DOCX text),
+  `keyring` (OS credential store), plus the `tesseract` and `pdftoppm`
+  executables for OCR.
+
+`requirements-bundled.txt` is the set the release sidecar is built with.
 
 ## Quick start
 
@@ -115,11 +164,47 @@ Create a new encrypted archive from the command line:
 python3 dispatch.py --archive ~/EncryptedArchive init-encrypted
 ```
 
+Reconstruct a conversation, pin evidence into a dossier and export a binder:
+
+```sh
+python3 dispatch.py --archive ~/HB_Continuum_Archive thread <hash> --context
+python3 dispatch.py --archive ~/HB_Continuum_Archive dossier create "Ledger"
+python3 dispatch.py --archive ~/HB_Continuum_Archive dossier add 1 <hash> \
+    --source email --quote "the sentence that matters" --note "why it matters"
+python3 dispatch.py --archive ~/HB_Continuum_Archive dossier export 1 --out ~/binder
+sha256sum -c ~/binder/MANIFEST.sha256
+```
+
+Import any static export and verify identity data:
+
+```sh
+python3 dispatch.py --archive ~/HB_Continuum_Archive import-auto ~/Takeout --preview
+python3 dispatch.py --archive ~/HB_Continuum_Archive import-auto ~/Takeout
+python3 dispatch.py --archive ~/HB_Continuum_Archive entities build
+python3 dispatch.py --archive ~/HB_Continuum_Archive entities list
+```
+
+Browse the whole timeline without a row cap:
+
+```sh
+python3 dispatch.py --archive ~/HB_Continuum_Archive timeline --limit 200
+```
+
 Check which optional capabilities a given installation actually has:
 
 ```sh
 python3 dispatch.py capabilities
 ```
+
+Expose a read-only, scoped view of an archive to a local MCP client:
+
+```sh
+python3 dispatch.py --archive ~/HB_Continuum_Archive mcp-serve \
+    --collection "Ledger" --audit-log ~/mcp-audit.log
+```
+
+Every tool call is appended to that audit log, the databases are opened
+`mode=ro`, and results are capped. See [SECURITY.md](SECURITY.md).
 
 Existing encrypted archives can be opened and unlocked in the desktop
 application. Migrate an existing plaintext archive only after reading
@@ -128,14 +213,23 @@ independent backup.
 
 ## Desktop application
 
-On macOS Apple Silicon, build the engine sidecar and the native shell:
+The released bundles are built by `.github/workflows/release.yml`, which runs on
+every `v*.*.*` tag. To build locally:
 
 ```sh
-python3 -m pip install pyinstaller
-python3 scripts/build_engine.py
-cd frontend
-npm ci
-npm run tauri -- build --config src-tauri/tauri.bundle.conf.json
+make venv           # dev + bundled requirements in .venv
+make sidecar        # frozen engine with a capabilities smoke test
+make desktop        # native bundles for this machine
+make install-cli    # or: scripts/install.sh --from-release v2.0.0
+```
+
+Equivalent by hand:
+
+```sh
+python3 -m pip install -r requirements-bundled.txt
+python3 scripts/build_engine.py --smoke
+cd frontend && npm ci
+npx tauri build --config src-tauri/tauri.bundle.conf.json
 ```
 
 For development:
@@ -173,11 +267,21 @@ as untrusted data; model output cannot modify the archive. Citation identity is
 validated, but factual conclusions and contradiction labels are not
 independently proven.
 
-Other current limits include keyword/FTS5 rather than semantic retrieval, no
-OCR, no per-token model streaming, a 5,000-entry merged timeline cap, no
-signed installer and no packaged-desktop qualification outside macOS Apple
-Silicon. Optional PDF/DOCX extraction and credential-store packages are not
-guaranteed to be installed.
+Other current limits:
+
+- Search is FTS5 keyword search by default. Hybrid retrieval needs opt-in
+  embeddings, a loopback Ollama server and a built vector table; it falls back to
+  keyword search whenever any of those is missing.
+- OCR is opt-in and requires `tesseract` (plus `pdftoppm` for scanned PDFs). It
+  produces text with recognition errors and never overwrites the original file.
+- Entity resolution is deterministic: exact email matches and display-name
+  variations. It does not do fuzzy name matching, and a heuristic alias is a
+  guess until you verify, split or merge it.
+- Release builds are unsigned and not notarised, and were produced by CI rather
+  than by hand on each platform. Treat a bundle as convenient packaging, not as
+  an audited artefact.
+- Optional PDF/DOCX extraction and credential-store packages exist in the
+  bundled builds, but a source install only has them if you install them.
 
 ## Documentation
 

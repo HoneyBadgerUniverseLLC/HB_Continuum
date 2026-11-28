@@ -132,6 +132,24 @@ model's prompt format beyond the delimiters, and it does not stop a model from
 quoting archive text in its own output. Point it at an allowlist and read the
 audit log if you need to know what was accessed.
 
+## Desktop packaging and first run
+
+- Prebuilt bundles contain a frozen engine sidecar built by CI. Every artefact
+  is published with a SHA-256 checksum in `SHA256SUMS.txt`; verify it before
+  installing. The bundles are unsigned and unnotarised, so your operating
+  system will warn and cannot attest the publisher.
+- `scripts/install.sh` installs into `${HB_PREFIX:-$HOME/.local}` and keeps its
+  Python environment under `${HB_DATA:-$HOME/.local/share/hb-continuum}`. It
+  never uses `sudo`, never modifies system Python, and never reads or writes an
+  archive. `--from-release` verifies the published checksum before unpacking.
+- The first-run wizard talks to the same local IPC surface as the rest of the
+  desktop app. Creating an encrypted archive passes the password straight to
+  SQLCipher key derivation; the password is not logged, stored in preferences or
+  written to the wizard's state, and the readiness screen never prints it.
+- `preflight_check` reports installed capabilities, whether a loopback Ollama
+  endpoint answers, its model names, and free disk space. It performs no writes
+  and reveals nothing about archive contents.
+
 ## Preparing a review
 
 If you are carrying out an independent review, the

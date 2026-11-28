@@ -3,6 +3,71 @@
 Notable changes per release. Historical detail lives in
 [the qualification log](engineering/QUALIFICATION_LOG.md).
 
+## 2.0.0
+
+Turnkey desktop releases, cross-source intelligence and external-tool access.
+Archive schema 11, research schema 7, catalog schema 5.
+
+### Packaging and first run
+- `.github/workflows/release.yml` builds and publishes, on every `v*.*.*` tag:
+  `.dmg` (macOS Apple Silicon), `.AppImage` + `.deb` (Linux x86_64/arm64),
+  `.msi` + `.exe` (Windows x86_64), per-platform CLI archives, and a unified
+  `SHA256SUMS.txt`.
+- The frozen engine sidecar bundles `sqlcipher3`, `pypdf`, `python-docx` and
+  `keyring`; `scripts/build_engine.py` fails the build when one is missing and
+  runs a capabilities smoke test against the built binary.
+- Guided three-step first-run wizard: encrypted or standard archive (with a
+  plain-language explanation of each), a readiness dashboard with green/amber
+  badges and copyable hints, and quick first-import cards.
+- `preflight_check` IPC endpoint reports bundled capabilities, Ollama reachability
+  and models, and free disk space.
+- `Makefile` targets (`venv`, `test`, `mypy`, `docs`, `sidecar`, `desktop`,
+  `install-cli`, `clean`) and an idempotent POSIX `scripts/install.sh`
+  (`--from-release`, `--from-source`, `--uninstall`) that verifies SHA-256 sums
+  and never touches system Python or user archives.
+- `requirements-bundled.txt` records exactly what a release sidecar contains.
+
+### Cross-source intelligence
+- Entity registry (archive schema 9) with deterministic clustering of exact email
+  matches and display-name variations, `heuristic`/`verified` alias confidence,
+  and CLI/IPC merge, split and verify actions.
+- Thread reconstruction from `Message-ID`/`In-Reply-To`/`References` with
+  placeholder nodes for missing parents and a participant-and-window-gated
+  subject fallback (`messages.references_text`, archive schema 10).
+- Contextual story view: a thread plus the same participants' records inside its
+  time window.
+- Unbounded keyset timeline pagination ordered by
+  `(timestamp, source, record id)`, removing the 5,000-entry merged cap.
+
+### Evidence work
+- Structured dossiers (research schema 7) with ordered pins, pinned quotes,
+  investigator notes and tags, stored apart from immutable sources.
+- `dispatch.py dossier export` writes a self-contained, XSS-escaped `index.html`
+  with inline CSS and no script, digest-verified `sources/` copies, and a
+  `MANIFEST.sha256` verifiable with `sha256sum -c`.
+- Pin-to-dossier controls on search results, timeline entries and AI citations;
+  Entities and Dossiers workspaces; threaded reader with provenance badges.
+
+### Import and interoperability
+- One `ArchiveImporter` protocol (`detect`/`preview`/`ingest`) with SHA-256
+  idempotent deduplication.
+- Stdlib-only importers for `.ics` calendars, `.vcf` contacts (seeding verified
+  aliases) and structured JSONL/CSV logs; `dispatch.py import-auto` detects,
+  dry-run previews and ingests.
+- Read-only local MCP server over stdio (`dispatch.py mcp-serve`) with
+  `mode=ro` connections, five bounded tools, row/snippet/payload caps,
+  `--collection`/`--dossier` allowlists, untrusted-data delimiters and an
+  append-only audit log; boundaries documented in `SECURITY.md`.
+
+### Local AI and extraction
+- Optional OCR for scanned PDFs and images (`tesseract`, `pdftoppm`), off by
+  default, tagged `extraction_method: ocr`.
+- Streamed Ollama tokens over IPC (`token` events) with citation validation
+  unchanged after the stream.
+- Opt-in local embeddings (`record_embeddings`, archive schema 11) blended with
+  FTS5 through reciprocal rank fusion, falling back to keyword search whenever
+  embeddings are unavailable.
+
 ## 1.1.0
 
 Acquisition reliability and cross-provider authentication.
