@@ -319,7 +319,7 @@ async function ask() {
     collection_id: collectionId.value ?? undefined,
   };
   try {
-    const outcome = await askJob.start("intelligence_ask", { request });
+    const outcome = await askJob.start("intelligence_ask", { request, stream: true });
     if (outcome.event === "job_error") {
       props.onError(String(outcome.message || "Research failed"));
       return;
@@ -608,6 +608,15 @@ onMounted(() => {
             </ul>
           </div>
 
+          <section v-if="askJob.streamed.value" class="live">
+            <h3>Model output (streaming)</h3>
+            <p class="meta">
+              Raw local model text as it arrives. Citations are verified only after the
+              stream finishes, so nothing here is evidence until the answer is validated.
+            </p>
+            <pre class="stream">{{ askJob.streamed.value }}</pre>
+          </section>
+
           <div v-if="result.claims.length" class="claims">
             <h3>Claims and evidence</h3>
             <ul>
@@ -845,6 +854,19 @@ onMounted(() => {
   font-size: 11px;
   text-transform: uppercase;
   color: var(--hb-text-secondary);
+}
+.live {
+  margin: 12px 0;
+}
+.stream {
+  white-space: pre-wrap;
+  max-height: 18rem;
+  overflow: auto;
+  background: var(--hb-panel, #f7f7fa);
+  border: 1px solid var(--hb-border);
+  border-radius: 6px;
+  padding: 8px;
+  font-size: 12px;
 }
 .citation {
   margin-left: 4px;

@@ -74,6 +74,9 @@ the release was qualified, not what it contains.
 | Structured JSONL/CSV log importer with explicit field mapping | `importer-log` | Implemented | `tests/test_importers.py` |
 | `dispatch.py import-auto` detection, dry-run preview and ingest | `import-auto` | Implemented | `tests/test_importers.py` |
 | Read-only stdio MCP server with allowlists, caps and audit log | `mcp-server` | Implemented | `tests/test_mcp_server.py` |
+| Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
+| Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |
+| Opt-in local embeddings blended with FTS5 via RRF | `semantic-retrieval` | Experimental (flag-gated) | Requires `embeddings_enabled`, a loopback Ollama server and stored vectors; `tests/test_embeddings.py` |
 | MBOX export with manifest and overwrite protection | `mbox-export` | Implemented | `tests/test_mbox.py` |
 | Incremental IMAP synchronization via a UID watermark | `incremental-sync` | Implemented | `tests/test_dispatch.py` |
 | Per-folder IMAP state with coverage counts and UIDVALIDITY reset | `folder-coverage` | Implemented | `tests/test_dispatch.py` |
@@ -86,8 +89,6 @@ the release was qualified, not what it contains.
 | Attachment-name and attachment-type search filters | `attachment-filters` | Not yet committed | No code in the tag |
 | Recipient-header indexing and duplicate report | `recipient-index` | Not yet committed | No code in the tag |
 | OAuth mail authentication | `oauth` | Not yet committed | No code in the tag |
-| Semantic or hybrid retrieval | `semantic-retrieval` | Not yet committed | No code in the tag |
-| Streamed model output | `model-streaming` | Not yet committed | No code in the tag |
 | OCR for images and scanned documents | `ocr` | Not yet committed | No code in the tag |
 | Signed or notarized installer | `signed-installer` | Not yet committed | No code in the tag |
 | Packaged desktop qualification outside macOS Apple Silicon | `cross-platform-desktop` | Not yet committed | No packaged build has been qualified |

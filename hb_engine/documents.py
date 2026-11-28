@@ -14,8 +14,12 @@ from pathlib import Path
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_TEXT_CHARS = 5_000_000
 MAX_PAGES = 1_000
+OCR_TIMEOUT_SECONDS = 120
+OCR_IMAGE_TYPES = frozenset(('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'))
 TEXT_EXTENSIONS = {'.txt': 'text', '.md': 'markdown', '.markdown': 'markdown',
-                   '.csv': 'csv', '.json': 'json', '.pdf': 'pdf', '.docx': 'docx'}
+                   '.csv': 'csv', '.json': 'json', '.pdf': 'pdf', '.docx': 'docx',
+                   '.png': 'image', '.jpg': 'image', '.jpeg': 'image',
+                   '.tif': 'image', '.tiff': 'image', '.bmp': 'image'}
 SUPPORTED = frozenset(TEXT_EXTENSIONS)
 BUILTIN = frozenset(('.txt', '.md', '.markdown', '.csv', '.json'))
 
@@ -82,6 +86,8 @@ def extractor_name(extension):
         return 'pypdf' if importlib.util.find_spec('pypdf') is not None else None
     if extension == '.docx':
         return 'python-docx' if importlib.util.find_spec('docx') is not None else None
+    if extension in OCR_IMAGE_TYPES:
+        return 'ocr'
     return None
 
 
@@ -134,6 +140,66 @@ def _extract_pdf(raw):
     return '\n\n'.join(parts), pages, 'pypdf'
 
 
+def ocr_available():
+    """Report which local OCR tools are on PATH; nothing is installed."""
+    import shutil
+    return {'tesseract': shutil.which('tesseract'),
+            'pdftoppm': shutil.which('pdftoppm')}
+
+
+def ocr_enabled(prefs):
+    """OCR is opt-in: it shells out to local binaries and is off by default."""
+    return bool(prefs.get('ocr_enabled'))
+
+
+def _ocr_image(raw, suffix, tools):
+    """Run tesseract on one image and return its text."""
+    import subprocess
+    import tempfile
+    if not tools.get('tesseract'):
+        raise ExtractionUnavailable('OCR requires the tesseract executable')
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / f'image{suffix or ".png"}'
+        source.write_bytes(raw)
+        try:
+            completed = subprocess.run(
+                [tools['tesseract'], str(source), 'stdout', '--psm', '6'],
+                capture_output=True, timeout=OCR_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise DocumentError(f'tesseract could not run: {type(exc).__name__}') from None
+    if completed.returncode != 0:
+        raise DocumentError('tesseract returned a non-zero exit status')
+    return completed.stdout.decode('utf-8', 'replace')
+
+
+def _ocr_pdf(raw, tools):
+    """Render PDF pages with pdftoppm, then OCR each rendered page."""
+    import subprocess
+    import tempfile
+    if not tools.get('pdftoppm') or not tools.get('tesseract'):
+        raise ExtractionUnavailable('PDF OCR requires both pdftoppm and tesseract')
+    parts = []
+    pages = []
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / 'document.pdf'
+        source.write_bytes(raw)
+        try:
+            completed = subprocess.run(
+                [tools['pdftoppm'], '-r', '200', '-png', '-f', '1',
+                 '-l', str(MAX_PAGES), str(source), str(Path(tmp) / 'page')],
+                capture_output=True, timeout=OCR_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise DocumentError(f'pdftoppm could not run: {type(exc).__name__}') from None
+        if completed.returncode != 0:
+            raise DocumentError('pdftoppm returned a non-zero exit status')
+        for number, rendered in enumerate(sorted(Path(tmp).glob('page*.png')), 1):
+            text = _ocr_image(rendered.read_bytes(), '.png', tools)
+            if text.strip():
+                pages.append({'kind': 'page', 'page': number, 'characters': len(text)})
+            parts.append(text)
+    return '\n\n'.join(parts), pages
+
+
 def _extract_docx(raw):
     try:
         import docx
@@ -173,7 +239,7 @@ def extract_attachment_text(filename, raw, mime_type=None):
     return text[:MAX_TEXT_CHARS]
 
 
-def extract_bytes(extension, raw):
+def extract_bytes(extension, raw, ocr=None, tools=None):
     """Extract text from bytes already read and hashed by the caller."""
     extension = extension.lower()
     if extension not in SUPPORTED:
@@ -185,14 +251,27 @@ def extract_bytes(extension, raw):
         text, pages, extractor = _extract_text(extension, raw)
     elif extension == '.pdf':
         text, pages, extractor = _extract_pdf(raw)
+    elif extension in OCR_IMAGE_TYPES:
+        # Images carry no text layer, so OCR is the only extraction route.
+        text, pages, extractor = '', [], 'ocr'
     else:
         text, pages, extractor = _extract_docx(raw)
+    if not text.strip() and ocr:
+        tools = tools if tools is not None else ocr_available()
+        if extension == '.pdf':
+            text, pages = _ocr_pdf(raw, tools)
+        elif extension in OCR_IMAGE_TYPES:
+            text = _ocr_image(raw, extension, tools)
+            pages = [{'kind': 'page', 'page': 1, 'characters': len(text)}] if text.strip() else []
+        else:
+            raise DocumentError('no extractable text and OCR does not apply to this type')
+        extractor = 'ocr'
     truncated = len(text) > MAX_TEXT_CHARS
     if truncated:
         text = text[:MAX_TEXT_CHARS]
     if not text.strip():
         raise DocumentError(
-            'no extractable text; scanned images and OCR are not supported')
+            'no extractable text; enable OCR for scanned images and PDFs')
     return {'text': text, 'pages': pages, 'extractor': extractor,
             'truncated': truncated, 'raw': raw}
 
@@ -243,19 +322,30 @@ def _document_metadata(path, label, extension, size, digest, extracted, occurred
         'path': str(path), 'label': label, 'filename': path.name,
         'extension': extension, 'size': size, 'sha256': digest,
         'extractor': extracted['extractor'], 'pages': extracted['pages'],
+        'extraction_method': 'ocr' if extracted['extractor'] == 'ocr' else 'text',
         'truncated': extracted['truncated'],
         'occurred_at': occurred, 'occurred_precision': precision,
         'limitations': [
             'Original document bytes are referenced by hash and path, not copied.',
-            'Only extracted text is searchable; images, layout and formatting are not preserved.',
-            'Scanned PDFs without a text layer are not OCRed.',
+            'Only extracted text is searchable; layout and formatting are not preserved.',
+            ('Text was produced by local OCR, so it contains recognition errors.'
+             if extracted['extractor'] == 'ocr'
+             else 'Scanned pages without a text layer need OCR enabled in preferences.'),
         ],
     }
 
 
-def import_files(paths, root, progress=None, cancel_event=None):
+def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=None):
     from .catalog import Catalog
     from .dispatch import Archive
+    if ocr is None:
+        try:
+            from .preferences import load as _load_prefs
+            ocr = ocr_enabled(_load_prefs(root))
+        except (OSError, ValueError):
+            ocr = False
+    if ocr and tools is None:
+        tools = ocr_available()
     files, warnings = _expand(paths)
     catalog = Catalog(root)
     archive = None
@@ -295,7 +385,7 @@ def import_files(paths, root, progress=None, cancel_event=None):
                         if progress is not None:
                             progress(done, total, str(path), 'skipped')
                         continue
-                    extracted = extract_bytes(extension, raw)
+                    extracted = extract_bytes(extension, raw, ocr=ocr, tools=tools)
                     occurred, precision = _iso_from_mtime(path)
                     metadata = _document_metadata(path, label, extension, size, digest,
                                                   extracted, occurred, precision)
