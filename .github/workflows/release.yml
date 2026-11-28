@@ -22,6 +22,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include:
           - os: macos-14
@@ -69,6 +70,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include:
           - os: macos-14
@@ -113,8 +115,9 @@ jobs:
         run: cd frontend && npm ci
       - name: Build the desktop bundles
         shell: bash
-        # `npm run tauri` changes to the repository root, so the --config path
-        # resolves the same way it does for local builds.
+        # `npm run tauri` changes to the repository root and runs the CLI
+        # through node, so it works on every shell and resolves --config from
+        # the repository root.
         run: |
           set -euo pipefail
           cd frontend
