@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OPTIONAL_MODULES = ('keyring', 'cryptography', 'tkinter', 'pypdf', 'docx',
                     'sqlcipher3')
 # Modules a release sidecar must contain, not merely tolerate. A packaging
-# omission here is a user-visible missing feature, so the smoke test fails.
+# omission here is a user-visible missing feature, so a release build fails.
 REQUIRED_IN_SIDECAR = ('sqlcipher3', 'pypdf', 'docx', 'keyring')
 VERSION_PATTERN = re.compile(r'''^__version__ = ['"]([^'"]+)['"]''', re.MULTILINE)
 
@@ -144,18 +144,22 @@ def capabilities_report(binary):
         raise SystemExit('capabilities did not return JSON: ' + completed.stdout) from None
 
 
-def check_capabilities(report, required=REQUIRED_IN_SIDECAR, strict=None):
-    """Fail when a capability the release promises is missing from the sidecar."""
+def check_capabilities(report, required=REQUIRED_IN_SIDECAR, strict=False):
+    """Report capabilities missing from the sidecar; fail only for releases.
+
+    A development or CI packaging build may legitimately omit the optional
+    packages, so it warns. A release build passes ``--require-bundled`` and
+    fails instead of shipping a hollow "batteries included" claim.
+    """
+    available = report.get('optional_dependencies', {})
     missing = [name for name in required
-               if not report.get('optional_dependencies', {}).get(name, {}).get('available')]
+               if not available.get(name, {}).get('available')]
     if missing:
         message = ('the sidecar is missing bundled capabilities: ' + ', '.join(missing) +
                    '. Install requirements-bundled.txt before building a release sidecar.')
-        if strict is None:
-            strict = bool(required)
         if strict:
             raise SystemExit(message)
-        print(message)
+        print('warning: ' + message)
     return missing
 
 
@@ -168,9 +172,9 @@ def smoke(binary):
         raise SystemExit(f'unexpected --version output: {version.stdout!r}')
     report = capabilities_report(binary)
     check_capabilities(report)
-    print('bundled capabilities: ' + ', '.join(
-        name for name in REQUIRED_IN_SIDECAR
-        if report['optional_dependencies'][name]['available']))
+    present = [name for name in REQUIRED_IN_SIDECAR
+               if report['optional_dependencies'].get(name, {}).get('available')]
+    print('bundled capabilities: ' + (', '.join(present) or 'none'))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         first = root / 'smoke.eml'
@@ -204,6 +208,9 @@ def main(argv=None):
                         help='run the built binary against a temporary archive')
     parser.add_argument('--print-command', action='store_true',
                         help='print the PyInstaller command and exit')
+    parser.add_argument('--require-bundled', action='store_true',
+                        help='fail when a release capability is missing from the '
+                             'sidecar (the release workflow sets this)')
     parser.add_argument('--minimal', action='store_true',
                         help='build a source-only sidecar without the bundled '
                              'capabilities (development use)')
@@ -220,8 +227,10 @@ def main(argv=None):
         raise SystemExit(f'expected {built} to be produced')
     if args.smoke:
         smoke(built)
+        if args.require_bundled:
+            check_capabilities(capabilities_report(built), strict=True)
     elif not args.minimal:
-        check_capabilities(capabilities_report(built))
+        check_capabilities(capabilities_report(built), strict=args.require_bundled)
     if args.no_copy:
         print(built)
         return 0

@@ -72,3 +72,29 @@ class BuildEngineSmokeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CapabilityGateTests(unittest.TestCase):
+    """A release build must not ship without the capabilities it advertises."""
+
+    def test_missing_capability_warns_by_default_and_raises_when_strict(self):
+        build_engine = load_build_engine()
+        report = {'optional_dependencies': {'sqlcipher3': {'available': False},
+                                            'pypdf': {'available': True}}}
+        with mock.patch('builtins.print'):
+            missing = build_engine.check_capabilities(report, ('sqlcipher3', 'pypdf'))
+        self.assertEqual(missing, ['sqlcipher3'])
+        with self.assertRaises(SystemExit):
+            with mock.patch('builtins.print'):
+                build_engine.check_capabilities(report, ('sqlcipher3',), strict=True)
+
+    def test_complete_sidecar_reports_nothing_missing(self):
+        build_engine = load_build_engine()
+        report = {'optional_dependencies': {name: {'available': True}
+                                            for name in build_engine.REQUIRED_IN_SIDECAR}}
+        self.assertEqual(build_engine.check_capabilities(report, strict=True), [])
+
+    def test_required_capabilities_are_the_advertised_set(self):
+        build_engine = load_build_engine()
+        self.assertEqual(set(build_engine.REQUIRED_IN_SIDECAR),
+                         {'sqlcipher3', 'pypdf', 'docx', 'keyring'})

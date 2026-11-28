@@ -42,7 +42,7 @@ jobs:
       - name: Build the standalone engine
         run: python scripts/build_engine.py
       - name: Prove the packaged binary works
-        run: python scripts/build_engine.py --smoke dist/hb-engine
+        run: python scripts/build_engine.py --smoke --require-bundled --no-copy
       - name: Package the CLI archive
         shell: bash
         run: |
@@ -108,7 +108,7 @@ jobs:
       - name: Install Python dependencies for the sidecar
         run: python -m pip install --upgrade pip && python -m pip install -r requirements-bundled.txt
       - name: Bundle the engine sidecar
-        run: python scripts/build_engine.py
+        run: python scripts/build_engine.py --smoke --require-bundled
       - name: Install frontend dependencies
         run: cd frontend && npm ci
       - name: Build the desktop bundles
