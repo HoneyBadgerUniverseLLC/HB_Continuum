@@ -68,6 +68,12 @@ the release was qualified, not what it contains.
 | Dossier CLI and IPC surface | `dossiers-cli` | Implemented | `tests/test_dossier.py` |
 | Self-contained HTML binder export with verified sources and SHA-256 manifest | `dossier-export` | Implemented | `tests/test_dossier.py` |
 | Dossier workspace with pin controls in search, timeline and citations | `dossiers-ui` | Implemented | Frontend typecheck only; no automated UI coverage |
+| Unified importer protocol with SHA-256 idempotent ingestion | `importer-protocol` | Implemented | `tests/test_importers.py` |
+| iCalendar (.ics) importer | `importer-ics` | Implemented | `tests/test_importers.py` |
+| vCard (.vcf) importer seeding verified entity aliases | `importer-vcf` | Implemented | `tests/test_importers.py` |
+| Structured JSONL/CSV log importer with explicit field mapping | `importer-log` | Implemented | `tests/test_importers.py` |
+| `dispatch.py import-auto` detection, dry-run preview and ingest | `import-auto` | Implemented | `tests/test_importers.py` |
+| Read-only stdio MCP server with allowlists, caps and audit log | `mcp-server` | Implemented | `tests/test_mcp_server.py` |
 | MBOX export with manifest and overwrite protection | `mbox-export` | Implemented | `tests/test_mbox.py` |
 | Incremental IMAP synchronization via a UID watermark | `incremental-sync` | Implemented | `tests/test_dispatch.py` |
 | Per-folder IMAP state with coverage counts and UIDVALIDITY reset | `folder-coverage` | Implemented | `tests/test_dispatch.py` |

@@ -466,8 +466,9 @@ def _timeline_sources(value):
     sources = list(dict.fromkeys(value))
     if not sources:
         raise IPCError('INVALID_PARAMS', 'sources must not be empty')
-    if any(source not in ('email', 'document') for source in sources):
-        raise IPCError('INVALID_PARAMS', 'sources must be email and/or document')
+    if any(source not in ('email', 'document', 'calendar', 'log') for source in sources):
+        raise IPCError('INVALID_PARAMS',
+                       'sources must be email, document, calendar and/or log')
     return sources
 
 
