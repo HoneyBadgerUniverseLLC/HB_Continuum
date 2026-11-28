@@ -643,7 +643,13 @@ class OllamaClient:
             result['error'] = str(exc)
         return result
 
-    def chat(self, model, system, user, cancel=None):
+    def chat(self, model, system, user, cancel=None, on_token=None):
+        """Stream tokens, optionally forwarding each chunk to *on_token*.
+
+        The assembled text is validated exactly as before: the callback sees
+        model output only, never the prompt, and a caller that ignores it gets
+        the same behaviour as a non-streaming call.
+        """
         if cancel is not None and cancel.is_set():
             raise ResearchCancelled('inference cancelled')
         payload = {'model': model, 'stream': True, 'format': 'json',
@@ -671,6 +677,8 @@ class OllamaClient:
                         if total > MAX_MODEL_RESPONSE:
                             raise OllamaError('Ollama response exceeds size limit')
                         chunks.append(content)
+                        if on_token is not None:
+                            on_token(content)
                     if event.get('done'):
                         break
             except (TimeoutError, OSError) as exc:
@@ -835,7 +843,7 @@ class Intelligence:
             'cancelled': False,
         }
 
-    def ask(self, request, cancel=None, progress=None):
+    def ask(self, request, cancel=None, progress=None, on_token=None):
         spec = normalize_request(request)
         result = {
             'request': _public_request(spec),
@@ -890,7 +898,7 @@ class Intelligence:
         try:
             text = self.client.chat(
                 spec['model'] or self.prefs['ai_model'], SYSTEM_PROMPT,
-                build_prompt(spec, context), cancel=cancel)
+                build_prompt(spec, context), cancel=cancel, on_token=on_token)
         except ResearchCancelled:
             result['cancelled'] = True
             return result

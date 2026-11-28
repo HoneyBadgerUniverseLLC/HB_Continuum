@@ -216,6 +216,113 @@ class _RankedStream:
             except sqlite3.Error:
                 pass
 
+class _ListStream:
+    """A precomputed ranked list exposed with the same interface as a stream."""
+
+    def __init__(self, items):
+        self._items = deque(items)
+        self._rank = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        while self._items:
+            item = self._items.popleft()
+            item['_rank'] = self._rank
+            self._rank += 1
+            return item
+        raise StopIteration
+
+    def close(self):
+        self._items.clear()
+
+
+def _semantic_stream(root, query, limit, senders, kinds, after, before, tagged,
+                     model=None):
+    """Optional vector candidate list, fused by the same RRF merge.
+
+    Any failure - embeddings disabled, Ollama unreachable, no stored vectors -
+    returns ``None`` so the caller keeps the pure FTS5 path.
+    """
+    from . import embeddings as embedding_module
+    from .preferences import load as load_prefs
+    try:
+        prefs = load_prefs(root)
+    except (OSError, ValueError):
+        return None
+    if not prefs.get('embeddings_enabled'):
+        return None
+    client = embedding_module.OllamaEmbeddings(
+        prefs.get('ai_endpoint', 'http://localhost:11434'),
+        model or prefs.get('ai_embedding_model', 'nomic-embed-text'))
+    try:
+        scored = embedding_module.search(root, client, query, limit)
+    except Exception:
+        return None
+    items = []
+    for record_id, source_type, _score in scored:
+        hydrated = _hydrate(root, record_id, source_type)
+        if hydrated is None:
+            continue
+        item, stamp = hydrated
+        if not _matches(item, senders, kinds, tagged):
+            continue
+        if not _accept_range(stamp, after, before):
+            continue
+        item['_timestamp'] = stamp
+        items.append(item)
+    return _ListStream(items) if items else None
+
+
+def _accept_range(stamp, after, before):
+    if after is None and before is None:
+        return True
+    if stamp is None:
+        return False
+    if after is not None and stamp < after:
+        return False
+    if before is not None and stamp >= before:
+        return False
+    return True
+
+
+def _hydrate(root, record_id, source_type):
+    """Resolve one stored record into the same shape the index streams emit."""
+    if source_type == 'email':
+        path = Path(root) / 'archive.sqlite3'
+        if not path.is_file():
+            return None
+        conn = db_connect(str(path), timeout=30)
+        conn.execute('PRAGMA query_only=ON')
+        try:
+            row = conn.execute('SELECT subject, sender, date, body FROM messages '
+                               'WHERE hash=?', (record_id,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        return ({'source': 'email', 'id': record_id, 'kind': 'message',
+                 'title': row[0] or '', 'actor': row[1] or '', 'date': row[2] or '',
+                 'snippet': (row[3] or '')[:SNIPPET_LEN]}, _timestamp(row[2]))
+    path = Path(root) / 'catalog.sqlite3'
+    if not path.is_file():
+        return None
+    conn = db_connect(str(path), timeout=30)
+    conn.execute('PRAGMA query_only=ON')
+    try:
+        row = conn.execute('SELECT source_type, source_key, record_kind, actor, '
+                           'occurred_at, body FROM records WHERE record_id=?',
+                           (record_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return ({'source': row[0], 'id': record_id, 'kind': row[2],
+             'title': row[1] or '', 'actor': row[3] or '', 'date': row[4] or '',
+             'snippet': (row[5] or '')[:SNIPPET_LEN]}, _timestamp(row[4]))
+
+
 def _email_stream(root, query, senders, kinds, tagged, after, before,
                   disabled_accounts, cancel):
     if kinds and 'message' not in kinds:
@@ -296,7 +403,7 @@ def _catalog_stream(root, query, senders, kinds, after, before, sources, cancel)
 def search_unified_page(root, query, offset=0, limit=100,
                         sources=('email', 'facebook', 'document'),
                         after=None, before=None, senders=None, kinds=None, tags=None,
-                        exclude_disabled=False, cancel=None):
+                        exclude_disabled=False, cancel=None, semantic=False):
     """Return one page of fused results ranked over the complete match sets.
 
     Source indexes are streamed in rank order and merged lazily, so results
@@ -332,6 +439,11 @@ def search_unified_page(root, query, offset=0, limit=100,
                                  catalog_sources, cancel)
         if stream is not None:
             streams.append(stream)
+    if semantic:
+        vector_stream = _semantic_stream(root, query, max(50, limit), senders, kinds,
+                                         after, before, tagged)
+        if vector_stream is not None:
+            streams.append(vector_stream)
     heap = []
     page = []
     scanned = 0
@@ -345,11 +457,21 @@ def search_unified_page(root, query, offset=0, limit=100,
             heapq.heappush(heap, (_stream_key(item), index, item, stream))
         if cancel is not None and cancel.is_set():
             return {'items': [], 'has_more': False, 'scanned': 0, 'cancelled': True}
+        seen = set()
         while heap:
             if cancel is not None and cancel.is_set():
                 return {'items': page, 'has_more': True, 'scanned': scanned,
                         'cancelled': True}
             _, index, item, stream = heapq.heappop(heap)
+            marker = (item['source'], item['id'])
+            if marker in seen:
+                try:
+                    nxt = next(stream)
+                except StopIteration:
+                    continue
+                heapq.heappush(heap, (_stream_key(nxt), index, nxt, stream))
+                continue
+            seen.add(marker)
             if scanned >= offset:
                 if len(page) < limit:
                     page.append(_public(item))

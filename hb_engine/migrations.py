@@ -386,12 +386,21 @@ RESEARCH_V7 = (
     'CREATE INDEX IF NOT EXISTS dossiers_by_workspace ON dossiers(workspace, updated_at DESC)',
 )
 
+ARCHIVE_V11 = (
+    'CREATE TABLE IF NOT EXISTS record_embeddings('
+    'record_id TEXT PRIMARY KEY, source_type TEXT NOT NULL, model TEXT NOT NULL, '
+    'dimensions INTEGER NOT NULL, vector BLOB NOT NULL, updated_at TEXT NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS record_embeddings_by_source '
+    'ON record_embeddings(source_type, model)',
+)
+
 MIGRATIONS = {
     'archive': {1: ARCHIVE_V1, 2: ARCHIVE_V2, 3: ARCHIVE_V3, 4: ARCHIVE_V4,
                 5: ARCHIVE_V5, 6: ARCHIVE_V6, 7: ARCHIVE_V7,
                 8: ARCHIVE_V8,
                 9: ARCHIVE_V9,
-                10: ARCHIVE_V10},
+                10: ARCHIVE_V10,
+                11: ARCHIVE_V11},
     'research': {1: RESEARCH_V1, 2: RESEARCH_V2, 3: RESEARCH_V3, 4: RESEARCH_V4,
                  5: RESEARCH_V5, 6: RESEARCH_V6, 7: RESEARCH_V7},
     'catalog': {1: CATALOG_V1, 2: CATALOG_V2, 3: CATALOG_V3, 4: CATALOG_V4,
@@ -509,3 +518,4 @@ def report(root, dry_run=False, snapshot_=True):
         finally:
             conn.close()
     return result
+

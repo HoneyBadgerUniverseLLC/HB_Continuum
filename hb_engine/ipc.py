@@ -1423,11 +1423,16 @@ class IPCServer:
         from .unified import search_unified_page, search_unified_count
         offset = (spec['page'] - 1) * spec['page_size']
         exclude_disabled = _hide_disabled_sources(self.root)
+        from .preferences import load as load_prefs
+        try:
+            semantic = bool(load_prefs(self.root).get('embeddings_enabled'))
+        except (OSError, ValueError):
+            semantic = False
         result = search_unified_page(
             self.root, spec['query'], offset=offset, limit=spec['page_size'],
             sources=spec['sources'], after=spec['after'], before=spec['before'],
             senders=spec['senders'], kinds=spec['kinds'], tags=spec['tags'],
-            exclude_disabled=exclude_disabled, cancel=cancel)
+            exclude_disabled=exclude_disabled, cancel=cancel, semantic=semantic)
         items = result['items']
         if result['cancelled']:
             return {'items': items, 'page': spec['page'], 'page_size': spec['page_size'],
@@ -1498,7 +1503,14 @@ class IPCServer:
                 self._write(_event('progress', job_id=job_id, done=0, total=0,
                                    hash='', status=stage))
 
-            result = Intelligence(self.root).ask(spec, cancel_event, progress)
+            def emit_token(text):
+                if cancel_event.is_set():
+                    return
+                self._write(_event('token', job_id=job_id, text=text))
+
+            stream = bool(params.get('stream'))
+            result = Intelligence(self.root).ask(
+                spec, cancel_event, progress, on_token=emit_token if stream else None)
             conversation_id = spec['conversation_id']
             if conversation_id is not None and not result.get('cancelled'):
                 store = ConversationStore(self.root)
