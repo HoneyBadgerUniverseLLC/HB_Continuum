@@ -58,10 +58,16 @@ the release was qualified, not what it contains.
 | Full-archive pre-migration snapshot via backup.py | `archive-snapshot-on-upgrade` | Not yet committed | No code in the tag |
 | Deterministic entity registry with aliases, mentions and queries | `entities` | Implemented | `tests/test_entities.py` |
 | Entity build/list/merge/split/verify CLI and IPC endpoint | `entities-cli` | Implemented | `tests/test_entities.py` |
-| Entity workspace in the desktop interface | `entities-ui` | Not yet committed | No code in the tag |
+| Entity workspace in the desktop interface | `entities-ui` | Implemented | Frontend typecheck only; no automated UI coverage |
 | RFC 5322 thread reconstruction with placeholder nodes | `threads-rfc` | Implemented | `tests/test_threads.py` |
 | Normalised-subject fallback with participant and window gates | `threads-subject-fallback` | Implemented | `tests/test_threads.py` |
 | Thread tree CLI (`dispatch.py thread`) and read-only IPC endpoint | `threads-cli` | Implemented | `tests/test_threads.py` |
+| Contextual story view: thread plus same-participant records in the window | `threads-context` | Implemented | `tests/test_threads.py` |
+| Threaded conversation reader with provenance badges and interleave toggle | `threads-ui` | Implemented | Frontend typecheck only; no automated UI coverage |
+| Structured dossiers with ordered pins, quotes, notes and tags | `dossiers` | Implemented | `tests/test_dossier.py` |
+| Dossier CLI and IPC surface | `dossiers-cli` | Implemented | `tests/test_dossier.py` |
+| Self-contained HTML binder export with verified sources and SHA-256 manifest | `dossier-export` | Implemented | `tests/test_dossier.py` |
+| Dossier workspace with pin controls in search, timeline and citations | `dossiers-ui` | Implemented | Frontend typecheck only; no automated UI coverage |
 | MBOX export with manifest and overwrite protection | `mbox-export` | Implemented | `tests/test_mbox.py` |
 | Incremental IMAP synchronization via a UID watermark | `incremental-sync` | Implemented | `tests/test_dispatch.py` |
 | Per-folder IMAP state with coverage counts and UIDVALIDITY reset | `folder-coverage` | Implemented | `tests/test_dispatch.py` |

@@ -8,6 +8,8 @@ import AdvancedSearchView from "./components/AdvancedSearchView.vue";
 import ImportView from "./components/ImportView.vue";
 import SourcesView from "./components/SourcesView.vue";
 import CollectionsView from "./components/CollectionsView.vue";
+import DossiersView from "./components/DossiersView.vue";
+import EntitiesView from "./components/EntitiesView.vue";
 import JournalView from "./components/JournalView.vue";
 import ReportsView from "./components/ReportsView.vue";
 import ResearchView from "./components/ResearchView.vue";
@@ -40,6 +42,8 @@ const tabs = [
   "Import",
   "Research",
   "Collections",
+  "Dossiers",
+  "Entities",
   "Journal",
   "Reports",
   "Sync",
@@ -59,6 +63,8 @@ const tabHelp: Record<(typeof tabs)[number], string> = {
   Import: "Import EML, Facebook exports and documents",
   Research: "Saved searches, rules and reports",
   Collections: "Named evidence collections",
+  Dossiers: "Structured dossiers and evidence binders",
+  Entities: "Cross-source identities, aliases and activity",
   Journal: "Your retrospective notes",
   Reports: "Archive consistency reports",
   Sync: "Scheduled mailbox synchronization",
@@ -382,6 +388,8 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
         <ImportView v-else-if="tab === 'Import'" :on-error="reportError" :on-changed="refreshStats" />
         <ResearchView v-else-if="tab === 'Research'" :on-error="reportError" :on-changed="refreshStats" />
         <CollectionsView v-else-if="tab === 'Collections'" :on-error="reportError" :on-changed="refreshStats" />
+        <DossiersView v-else-if="tab === 'Dossiers'" :on-error="reportError" :on-changed="refreshStats" />
+        <EntitiesView v-else-if="tab === 'Entities'" :on-error="reportError" :on-changed="refreshStats" />
         <JournalView v-else-if="tab === 'Journal'" :on-error="reportError" :on-changed="refreshStats" />
         <ReportsView v-else-if="tab === 'Reports'" :on-error="reportError" :on-changed="refreshStats" />
         <SyncView v-else-if="tab === 'Sync'" :on-error="reportError" :on-changed="refreshStats" />

@@ -3,8 +3,29 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEngineJob } from "../composables/useEngineJob";
+import PinToDossier from "./PinToDossier.vue";
 
 const props = defineProps<{ onError: (message: string) => void; onChanged: () => void }>();
+
+interface ThreadNode {
+  hash: string;
+  subject: string;
+  sender: string;
+  date: string;
+  link_type: string | null;
+  placeholder: boolean;
+  depth: number;
+  children: ThreadNode[];
+}
+
+interface RelatedRecord {
+  source: string;
+  record_id: string;
+  title: string;
+  kind: string;
+  actor: string;
+  date: string;
+}
 
 interface ResultItem {
   source: string;
@@ -123,7 +144,22 @@ async function addDetailToCollection() {
 }
 const detail = ref<any>(null);
 const detailPanel = ref<HTMLElement | null>(null);
-const threadView = ref<any[] | null>(null);
+const threadView = ref<ThreadNode[] | null>(null);
+const threadRelated = ref<RelatedRecord[]>([]);
+const threadLinkTypes = ref<Record<string, number>>({});
+const threadBodies = ref<Record<string, string>>({});
+const interleave = ref(false);
+
+function badge(node: ThreadNode): string {
+  if (node.placeholder) return "missing";
+  if (node.link_type === "rfc_header") return "header";
+  if (node.link_type === "subject_heuristic") return "subject guess";
+  return "root";
+}
+
+function nodeBody(hash: string): string {
+  return threadBodies.value[hash] ?? "(body not available)";
+}
 const threadPanel = ref<HTMLElement | null>(null);
 const selected = ref<string[]>([]);
 const tagName = ref("");
@@ -204,6 +240,8 @@ async function runSearch(target = 1) {
     detail.value = null;
     detailNotice.value = "";
     threadView.value = null;
+    threadRelated.value = [];
+    threadBodies.value = {};
   } catch (e) {
     props.onError(String(e));
   }
@@ -244,11 +282,28 @@ async function openRecord(id: string) {
   }
 }
 
+function flattenThread(node: ThreadNode, depth = 0, out: ThreadNode[] = []): ThreadNode[] {
+  out.push({ ...node, depth });
+  for (const child of node.children) flattenThread(child, depth + 1, out);
+  return out;
+}
+
 async function openThread(id: string) {
   detailNotice.value = "";
   try {
-    const response = (await invoke("thread", { hash: id })) as { messages: any[] };
-    threadView.value = response.messages;
+    const [response, messages] = await Promise.all([
+      invoke("thread_tree", { record: id, windowDays: 30, context: true }) as Promise<{
+        thread: { node: ThreadNode; link_types: Record<string, number> };
+        related: RelatedRecord[];
+      }>,
+      invoke("thread", { hash: id }) as Promise<{ messages: { hash: string; body: string }[] }>,
+    ]);
+    threadBodies.value = Object.fromEntries(
+      (messages.messages ?? []).map((entry) => [entry.hash, entry.body]),
+    );
+    threadView.value = flattenThread(response.thread.node);
+    threadRelated.value = response.related ?? [];
+    threadLinkTypes.value = response.thread.link_types ?? {};
     detail.value = null;
     await nextTick();
     threadPanel.value?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -408,8 +463,14 @@ async function exportSelected() {
         <p class="snippet">{{ item.snippet }}</p>
         <p class="row-actions">
           <button v-if="item.source === 'email'" @click="openMessage(item.id)">Open</button>
-          <button v-if="item.source === 'email'" @click="openThread(item.id)">Thread</button>
+          <button v-if="item.source === 'email'" @click="openThread(item.id)">Conversation</button>
           <button v-else @click="openRecord(item.id)">Open</button>
+          <PinToDossier
+            compact
+            :source-type="item.source === 'email' ? 'email' : (item.source as 'facebook' | 'document')"
+            :record-id="item.id"
+            :quote="item.snippet"
+          />
         </p>
       </li>
     </ul>
@@ -476,13 +537,62 @@ async function exportSelected() {
       </details>
     </section>
 
-    <section v-if="threadView" ref="threadPanel" class="detail">
+    <section v-if="threadView?.length" ref="threadPanel" class="detail">
       <h2>Conversation</h2>
-      <div v-for="m in threadView" :key="m.hash" class="thread-message">
-        <p class="meta">{{ m.sender }} {{ m.date }}</p>
-        <p class="title">{{ m.subject }}</p>
-        <pre class="body">{{ m.body }}</pre>
+      <p class="meta">
+        {{ threadView.length }} message(s) ·
+        {{ threadLinkTypes.rfc_header ?? 0 }} linked by headers ·
+        {{ threadLinkTypes.subject_heuristic ?? 0 }} linked by subject only
+      </p>
+      <div
+        v-for="node in threadView"
+        :key="node.hash"
+        :class="['thread-node', { missing: node.placeholder }]"
+        :style="{ marginLeft: `${node.depth * 1.5}rem` }"
+      >
+        <p class="meta">
+          <span class="badge">{{ badge(node) }}</span>
+          {{ node.date || "undated" }}
+          <span v-if="node.sender"> · {{ node.sender }}</span>
+        </p>
+        <p class="title">{{ node.subject }}</p>
+        <p v-if="node.placeholder" class="meta">
+          This message is not in the archive. The gap is kept so the chain stays readable.
+        </p>
+        <details v-else>
+          <summary>Body</summary>
+          <pre class="body">{{ nodeBody(node.hash) }}</pre>
+        </details>
+        <PinToDossier
+          v-if="!node.placeholder"
+          compact
+          source-type="email"
+          :record-id="node.hash"
+          :quote="node.subject"
+        />
       </div>
+
+      <h3>Same timeframe, same people</h3>
+      <label class="interleave">
+        <input v-model="interleave" type="checkbox" />
+        Interleave related non-email records
+      </label>
+      <ul v-if="interleave" class="related">
+        <li v-for="entry in threadRelated" :key="entry.source + entry.record_id">
+          <span class="badge">{{ entry.source }}</span>
+          {{ entry.title || entry.kind }}
+          <span class="meta">{{ entry.date }}</span>
+          <PinToDossier
+            compact
+            :source-type="entry.source as 'facebook' | 'document'"
+            :record-id="entry.record_id"
+            :quote="entry.title"
+          />
+        </li>
+      </ul>
+      <p v-if="interleave && !threadRelated.length" class="meta">
+        No other records from these participants fall inside the thread window.
+      </p>
     </section>
   </section>
 </template>
@@ -665,9 +775,30 @@ button {
   white-space: pre-wrap;
   font-size: 12px;
 }
-.thread-message {
+.thread-node {
   border-top: 1px solid var(--hb-border);
   padding: 10px 0;
+}
+.thread-node.missing {
+  opacity: 0.75;
+}
+.related {
+  list-style: none;
+  padding: 0;
+}
+.related li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--hb-border);
+}
+.interleave {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 12px 0;
 }
 .title {
   font-weight: 600;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import PinToDossier from "./PinToDossier.vue";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useEngineJob } from "../composables/useEngineJob";
 
@@ -588,6 +589,23 @@ onMounted(() => {
               </span>
             </p>
             <button type="button" @click="saveAnswerToJournal">Save answer to journal</button>
+          </div>
+
+          <div v-if="result.citation_records?.length" class="claims">
+            <h3>Cited evidence</h3>
+            <ul>
+              <li v-for="record in result.citation_records" :key="record.evidence_id">
+                <span class="kind">{{ record.source }}</span>
+                {{ record.title || record.id }}
+                <span class="meta">{{ record.date }}</span>
+                <PinToDossier
+                  compact
+                  :source-type="record.source === 'email' ? 'email' : 'document'"
+                  :record-id="record.id"
+                  :quote="record.title"
+                />
+              </li>
+            </ul>
           </div>
 
           <div v-if="result.claims.length" class="claims">
