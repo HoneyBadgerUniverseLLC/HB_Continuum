@@ -122,3 +122,45 @@ class DocumentImportTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OcrTests(unittest.TestCase):
+    """OCR is opt-in and only shells out to tools that are actually present."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / 'archive'
+
+    def test_capability_report_names_both_tools(self):
+        from hb_engine.dispatch import capabilities
+        report = capabilities()
+        for name in ('tesseract', 'pdftoppm'):
+            self.assertIn(name, report['optional_dependencies'])
+        self.assertIn('ocr', report)
+
+    def test_ocr_is_disabled_by_default(self):
+        from hb_engine.preferences import DEFAULTS, validate
+        self.assertFalse(DEFAULTS['ocr_enabled'])
+        self.assertFalse(validate({'ocr_enabled': False})['ocr_enabled'])
+        with self.assertRaises(ValueError):
+            validate({'ocr_enabled': 'yes'})
+
+    def test_extraction_without_text_and_without_ocr_is_an_error(self):
+        from hb_engine.documents import DocumentError, extract_bytes
+        with self.assertRaises(DocumentError):
+            extract_bytes('.pdf', b'not really a pdf')
+
+    def test_ocr_path_reports_missing_binaries_instead_of_failing_silently(self):
+        from hb_engine.documents import ExtractionUnavailable, _ocr_image
+        with self.assertRaises(ExtractionUnavailable):
+            _ocr_image(b'image-bytes', '.png', {'tesseract': None})
+
+    def test_ocr_extraction_is_tagged_in_metadata(self):
+        from hb_engine import documents
+        from unittest import mock
+        with mock.patch.object(documents, '_ocr_image', return_value='recognised text'):
+            extracted = documents.extract_bytes('.png', b'image-bytes', ocr=True,
+                                                tools={'tesseract': 'tesseract'})
+        self.assertEqual(extracted['extractor'], 'ocr')
+        self.assertIn('recognised text', extracted['text'])

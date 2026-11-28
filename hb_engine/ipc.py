@@ -24,6 +24,86 @@ def _result(request_id, result):
 def _event(kind, **payload):
     return {'protocol_version': PROTOCOL_VERSION, 'event': kind, **payload}
 
+def _preflight_check(root):
+    """One call the first-run wizard can trust: what works, what is missing.
+
+    Every field is observed locally and cheap: optional modules by import,
+    external tools by PATH lookup, Ollama by one bounded loopback request, and
+    free space by ``shutil.disk_usage`` on the archive volume.
+    """
+    from .dispatch import capabilities
+    base = Path(root).expanduser()
+    caps = capabilities()
+    details = caps['optional_dependencies']
+    checks = []
+
+    def add(key, label, ok, detail, hint=''):
+        checks.append({'key': key, 'label': label, 'status': 'ok' if ok else 'warn',
+                       'detail': detail, 'hint': hint})
+
+    add('sqlcipher', 'Encrypted archives (SQLCipher)',
+        bool(caps['encryption']),
+        'sqlcipher3 is available' if caps['encryption']
+        else 'sqlcipher3 is not installed, so archives are plaintext SQLite',
+        'Install the packaged build, or `pip install sqlcipher3` for a source build.')
+    for key, label in (('pypdf', 'PDF text extraction'), ('docx', 'DOCX text extraction')):
+        add(key, label, bool(details.get(key, {}).get('available')),
+            'available' if details.get(key, {}).get('available') else 'not available',
+            'Install the packaged build, or add the optional package to your environment.')
+    add('ocr', 'Optional OCR (tesseract)',
+        bool(caps.get('ocr')),
+        'tesseract found on PATH' if caps.get('ocr') else 'tesseract not found',
+        'Install tesseract, then enable OCR in Preferences. Not needed for text PDFs.')
+    add('pdf_pages', 'PDF page rendering for OCR (pdftoppm)',
+        bool(caps.get('pdf_page_rendering')),
+        'pdftoppm found on PATH' if caps.get('pdf_page_rendering') else 'pdftoppm not found',
+        'Install poppler for scanned-PDF OCR.')
+    add('keyring', 'OS credential store (scheduled sync)',
+        bool(caps.get('os_credential_store')),
+        'keyring available' if caps.get('os_credential_store') else 'keyring not available',
+        'Without it the scheduler refuses to store a password unless the '
+        'insecure fallback is explicitly allowed.')
+    ollama = {'enabled': False, 'reachable': False, 'models': []}
+    try:
+        from .intelligence import OllamaClient
+        from .preferences import load as load_prefs
+        client = OllamaClient(base, load_prefs(base))
+        ollama = client.status(probe=True)
+        ollama['enabled'] = client.enabled()
+    except Exception:  # noqa: BLE001 - a flaky tool must not break preflight
+        ollama = {'enabled': False, 'reachable': False, 'models': []}
+    add('ollama', 'Local AI (Ollama)',
+        bool(ollama.get('reachable')),
+        (f"reachable, {len(ollama.get('models') or [])} model(s) installed"
+         if ollama.get('reachable') else 'not reachable; local AI stays disabled'),
+        'Start `ollama serve` and pull a model, then enable AI in Preferences.')
+    free = None
+    total = None
+    target = base if base.exists() else base.parent
+    try:
+        usage = shutil.disk_usage(str(target))
+        free = usage.free
+        total = usage.total
+    except OSError:
+        free = None
+    add('disk', 'Free disk space', free is None or free > 512 * 1024 * 1024,
+        f'{free // (1024 * 1024)} MiB free' if free is not None
+        else 'free space could not be measured',
+        'Large imports need room for raw files and indexes.')
+    return {'archive': str(base),
+            'archive_exists': (base / 'archive.sqlite3').is_file(),
+            'capabilities': {'encryption': caps['encryption'],
+                             'document_extraction': caps['document_extraction'],
+                             'ocr': caps.get('ocr', False),
+                             'pdf_page_rendering': caps.get('pdf_page_rendering', False),
+                             'os_credential_store': caps['os_credential_store'],
+                             'ollama': ollama},
+            'checks': checks,
+            'disk': {'free_bytes': free, 'total_bytes': total},
+            'warnings': [check['detail'] for check in checks
+                         if check['status'] != 'ok']}
+
+
 def _archive_status(root):
     root = Path(root).expanduser()
     return {
@@ -37,7 +117,7 @@ def _archive_status(root):
     }
 
 
-def _create_archive(root):
+def _create_archive(root, password=None):
     """Create a new plaintext archive directory after an explicit UI request."""
     from .catalog import Catalog
     from .dispatch import Archive
@@ -63,6 +143,17 @@ def _create_archive(root):
         raise IPCError('ARCHIVE_EXISTS',
                        'That folder already contains HB Continuum databases. '
                        'Choose an empty folder or open the existing archive.')
+    if password is not None:
+        from . import encryption
+        from .encryption import EncryptionError, EncryptionUnavailable
+        try:
+            encryption.create(path, password)
+        except EncryptionUnavailable:
+            raise IPCError('ENCRYPTION_UNAVAILABLE',
+                           'this engine build does not include sqlcipher3') from None
+        except EncryptionError as exc:
+            raise IPCError('ARCHIVE_PATH', str(exc)) from None
+        return {'path': str(path), 'created': True, 'encrypted': True}
     created = not path.exists()
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     archive = None
@@ -1423,11 +1514,16 @@ class IPCServer:
         from .unified import search_unified_page, search_unified_count
         offset = (spec['page'] - 1) * spec['page_size']
         exclude_disabled = _hide_disabled_sources(self.root)
+        from .preferences import load as load_prefs
+        try:
+            semantic = bool(load_prefs(self.root).get('embeddings_enabled'))
+        except (OSError, ValueError):
+            semantic = False
         result = search_unified_page(
             self.root, spec['query'], offset=offset, limit=spec['page_size'],
             sources=spec['sources'], after=spec['after'], before=spec['before'],
             senders=spec['senders'], kinds=spec['kinds'], tags=spec['tags'],
-            exclude_disabled=exclude_disabled, cancel=cancel)
+            exclude_disabled=exclude_disabled, cancel=cancel, semantic=semantic)
         items = result['items']
         if result['cancelled']:
             return {'items': items, 'page': spec['page'], 'page_size': spec['page_size'],
@@ -1498,7 +1594,14 @@ class IPCServer:
                 self._write(_event('progress', job_id=job_id, done=0, total=0,
                                    hash='', status=stage))
 
-            result = Intelligence(self.root).ask(spec, cancel_event, progress)
+            def emit_token(text):
+                if cancel_event.is_set():
+                    return
+                self._write(_event('token', job_id=job_id, text=text))
+
+            stream = bool(params.get('stream'))
+            result = Intelligence(self.root).ask(
+                spec, cancel_event, progress, on_token=emit_token if stream else None)
             conversation_id = spec['conversation_id']
             if conversation_id is not None and not result.get('cancelled'):
                 store = ConversationStore(self.root)
@@ -1946,6 +2049,8 @@ class IPCServer:
                 return _result(request_id, _encryption_lock(self.root))
             if method == 'archive_status':
                 return _result(request_id, _archive_status(self.root))
+            if method == 'preflight_check':
+                return _result(request_id, _preflight_check(self.root))
             if method == 'acknowledge_boundary_notice':
                 return _result(request_id, _acknowledge_boundary_notice(self.root))
             if method == 'entities':
@@ -1959,7 +2064,12 @@ class IPCServer:
                 if not isinstance(path, str) or not path.strip():
                     raise IPCError('INVALID_PARAMS',
                                    'create_archive requires a destination path')
-                return _result(request_id, _create_archive(path))
+                password = params.get('password')
+                if password is not None and (
+                        not isinstance(password, str) or not password):
+                    raise IPCError('INVALID_PARAMS',
+                                   'password must be a non-empty string when supplied')
+                return _result(request_id, _create_archive(path, password))
             if method == 'stats':
                 return _result(request_id, {'archive': _archive_stats(self.root),
                                             'catalog': self._catalog_stats()})

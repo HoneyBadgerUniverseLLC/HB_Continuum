@@ -10,6 +10,7 @@ import SourcesView from "./components/SourcesView.vue";
 import CollectionsView from "./components/CollectionsView.vue";
 import DossiersView from "./components/DossiersView.vue";
 import EntitiesView from "./components/EntitiesView.vue";
+import OnboardingWizard from "./components/OnboardingWizard.vue";
 import JournalView from "./components/JournalView.vue";
 import ReportsView from "./components/ReportsView.vue";
 import ResearchView from "./components/ResearchView.vue";
@@ -82,6 +83,8 @@ const password = ref("");
 const unlocking = ref(false);
 const working = ref(false);
 const archiveExists = ref<boolean | null>(null);
+/** First launch shows the guided setup; Settings can reopen it. */
+const showWizard = ref(true);
 const boundaryAck = ref(localStorage.getItem("hb.boundaryNotice") === "acknowledged");
 
 async function acknowledgeBoundary() {
@@ -172,6 +175,11 @@ async function chooseArchiveFolder() {
   } catch (e) {
     error.value = String(e);
   }
+}
+
+async function finishWizard() {
+  showWizard.value = false;
+  await refreshArchive();
 }
 
 async function createArchive() {
@@ -341,24 +349,32 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
     </section>
 
     <section v-else-if="archiveExists === false" class="center-state">
-      <h2>No archive at this location</h2>
-      <p class="meta">
-        HB Continuum keeps each archive in its own folder. Choose an existing archive or
-        create a new one here. Nothing is downloaded or uploaded.
-      </p>
-      <p class="path"><code>{{ archive }}</code></p>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <div class="row">
-        <button :disabled="working" @click="createArchive">
-          {{ working ? "Creating…" : "Create archive here" }}
-        </button>
-        <button :disabled="working" @click="chooseArchiveFolder">Choose another folder…</button>
-      </div>
-      <p class="meta">
-        New archives created here use standard SQLite files. To create an encrypted archive,
-        run <code>dispatch.py --archive PATH init-encrypted</code> before opening it. Existing
-        encrypted archives can be opened from this screen.
-      </p>
+      <OnboardingWizard
+        v-if="showWizard"
+        :on-error="reportError"
+        :on-done="finishWizard"
+      />
+      <template v-else>
+        <h2>No archive at this location</h2>
+        <p class="meta">
+          HB Continuum keeps each archive in its own folder. Choose an existing archive or
+          create a new one here. Nothing is downloaded or uploaded.
+        </p>
+        <p class="path"><code>{{ archive }}</code></p>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <div class="row">
+          <button :disabled="working" @click="showWizard = true">Set up with the wizard</button>
+          <button :disabled="working" @click="createArchive">
+            {{ working ? "Creating…" : "Create archive here" }}
+          </button>
+          <button :disabled="working" @click="chooseArchiveFolder">Choose another folder…</button>
+        </div>
+        <p class="meta">
+          The wizard offers SQLCipher encryption, a readiness check and a first import.
+          Creating a standard archive here uses plain SQLite files protected by your
+          operating system's disk encryption.
+        </p>
+      </template>
     </section>
 
     <div v-else class="body">

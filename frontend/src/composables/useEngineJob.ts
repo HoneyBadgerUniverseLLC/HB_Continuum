@@ -19,6 +19,8 @@ export interface JobOutcome {
 export function useEngineJob() {
   const busy = ref(false);
   const progress = ref("");
+  /** Live model output, only populated when a call streams tokens. */
+  const streamed = ref("");
 
   let activeJob = "";
   let terminal: JobOutcome | null = null;
@@ -30,6 +32,10 @@ export function useEngineJob() {
     if (!activeJob || payload.job_id !== activeJob) return;
     if (payload.event === "progress") {
       progress.value = `${payload.done}/${payload.total} ${payload.status}`;
+      return;
+    }
+    if (payload.event === "token") {
+      streamed.value += String(payload.text ?? "");
       return;
     }
     if (payload.event !== "job_complete" && payload.event !== "job_error") return;
@@ -72,6 +78,7 @@ export function useEngineJob() {
     await ensureListener();
     busy.value = true;
     progress.value = "starting…";
+    streamed.value = "";
     let jobId: string;
     try {
       const response = (await invoke(method, params)) as { job_id: string };
@@ -94,5 +101,5 @@ export function useEngineJob() {
     if (unlisten) unlisten();
   });
 
-  return { busy, progress, start, cancel };
+  return { busy, progress, streamed, start, cancel };
 }

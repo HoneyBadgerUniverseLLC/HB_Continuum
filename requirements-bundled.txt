@@ -1,0 +1,5 @@
+# Capabilities compiled into the frozen engine sidecar shipped with the desktop
+# app and the release archives. Source builds keep requirements-core.txt
+# (standard library only) and add these only if they want the features.
+-r requirements-optional.txt
+-r requirements-packaging.txt

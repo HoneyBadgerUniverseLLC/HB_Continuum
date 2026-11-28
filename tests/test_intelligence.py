@@ -26,9 +26,11 @@ class FakeClient:
     def enabled(self, model=None):
         return self._enabled
 
-    def chat(self, model, system, user, cancel=None):
+    def chat(self, model, system, user, cancel=None, on_token=None):
         self.calls += 1
         self.prompts.append((model, system, user))
+        if on_token is not None:
+            self.tokens = getattr(self, 'tokens', [])
         if self.error is not None:
             raise self.error
         if cancel is not None and cancel.is_set():
@@ -521,3 +523,44 @@ class IntelligenceIPCTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StreamingTests(unittest.TestCase):
+    """Token streaming must not weaken citation validation."""
+
+    def test_tokens_are_forwarded_in_order(self):
+        from hb_engine.intelligence import OllamaClient
+        lines = [b'{"message":{"content":"{\\"answer\\": "}}\n',
+                 b'{"message":{"content":"\\"ok\\"}"}}\n',
+                 b'{"done":true}\n']
+        client = OllamaClient('/tmp/unused', prefs={'ai_endpoint': 'http://127.0.0.1:9',
+                                                   'ai_model': 'm', 'ai_timeout': 30})
+        opened = []
+
+        class Opener:
+            def open(self, request, timeout=None):
+                opened.append(request)
+                return FakeResponse(lines)
+
+        client._opener = Opener()
+        seen = []
+        text = client.chat('m', 'sys', 'user', on_token=seen.append)
+        self.assertEqual(''.join(seen), text)
+        self.assertEqual(text, '{"answer": "ok"}')
+
+    def test_stream_can_be_cancelled_mid_flight(self):
+        import threading
+        from hb_engine.intelligence import OllamaClient, ResearchCancelled
+        event = threading.Event()
+        lines = [b'{"message":{"content":"a"}}\n', b'{"message":{"content":"b"}}\n']
+
+        class Opener:
+            def open(self, request, timeout=None):
+                return FakeResponse(lines)
+
+        client = OllamaClient('/tmp/unused', prefs={'ai_endpoint': 'http://127.0.0.1:9',
+                                                   'ai_model': 'm', 'ai_timeout': 30})
+        client._opener = Opener()
+        with self.assertRaises(ResearchCancelled):
+            client.chat('m', 'sys', 'user', cancel=event,
+                        on_token=lambda _text: event.set())
