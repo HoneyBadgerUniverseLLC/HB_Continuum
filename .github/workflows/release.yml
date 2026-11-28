@@ -138,6 +138,10 @@ jobs:
   publish:
     name: publish
     needs: [cli, desktop]
+    # Publish whatever was actually built. A platform job that could not run
+    # must not silently remove the release, and must not be claimed either, so
+    # the artefact list is generated from the files that exist.
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -161,9 +165,31 @@ jobs:
           set -euo pipefail
           tag="${TAG:-${{ github.event.inputs.tag }}}"
           notes="docs/releases/${tag}.md"
-          if [ -f "$notes" ]; then body=(--notes-file "$notes"); else body=(--generate-notes); fi
-          gh release create "$tag" --title "$tag" "${body[@]}" \
-            dist/*.zip dist/*.tar.gz dist/*.dmg dist/*.AppImage dist/*.deb \
-            dist/*.msi dist/*.exe dist/SHA256SUMS.txt \
-            || gh release upload "$tag" dist/*.zip dist/*.tar.gz dist/*.dmg \
-               dist/*.AppImage dist/*.deb dist/*.msi dist/*.exe dist/SHA256SUMS.txt --clobber
+          present="$(cd dist && ls -1 *.zip *.tar.gz *.dmg *.AppImage *.deb *.msi *.exe 2>/dev/null || true)"
+          {
+            if [ -f "$notes" ]; then cat "$notes"; else echo "Release $tag"; fi
+            echo
+            echo "## Artefacts actually published"
+            echo
+            if [ -n "$present" ]; then
+              echo '```'
+              echo "$present"
+              echo 'SHA256SUMS.txt'
+              echo '```'
+            else
+              echo "No binary artefacts were produced by this run."
+            fi
+            echo
+            echo "Verify each file against \`SHA256SUMS.txt\` before installing."
+            echo "Only the artefacts listed above exist; any platform absent from this"
+            echo "list was not built by this run, whatever the release notes describe."
+          } > body.md
+          files="${present:-}"
+          if [ -n "$files" ]; then
+            gh release create "$tag" --title "$tag" --notes-file body.md \
+              $files dist/SHA256SUMS.txt \
+              || gh release upload "$tag" $files dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" --title "$tag" --notes-file body.md \
+              || gh release edit "$tag" --notes-file body.md
+          fi
