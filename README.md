@@ -1,3 +1,5 @@
+<p align="center"><img src="hb-classic-banner.svg" alt="HB Continuum — Personal archives and historical research; Honey Badger Universe" width="960"></p>
+
 # HB Continuum
 
 [![Security policy](https://img.shields.io/badge/security-policy-informational.svg)](SECURITY.md)
