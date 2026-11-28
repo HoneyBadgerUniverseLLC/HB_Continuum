@@ -240,6 +240,23 @@ class IPCServerTests(unittest.TestCase):
         resp=self.server.handle(request('thread',hash=reply))
         self.assertEqual({m['hash'] for m in resp['result']['messages']},{self.h,reply})
 
+    def test_timeline_page_walks_with_a_cursor(self):
+        for day in (2, 3):
+            self.a.ingest(f'From: c@example.invalid\r\nSubject: Later {day}\r\n'
+                          f'Date: Tue, 0{day} Jan 2024 09:00:00 +0000\r\n'
+                          f'Message-ID: <late{day}@example.invalid>\r\n\r\nBody'.encode())
+        resp=self.server.handle(request('timeline_page',limit=1,order='asc'))
+        self.assertEqual(len(resp['result']['items']),1)
+        cursor=resp['result']['next_cursor']
+        self.assertTrue(cursor)
+        again=self.server.handle(request('timeline_page',limit=1,order='asc',cursor=cursor))
+        self.assertNotEqual(again['result']['items'][0]['record_id'],
+                            resp['result']['items'][0]['record_id'])
+
+    def test_timeline_page_rejects_a_broken_cursor(self):
+        resp=self.server.handle(request('timeline_page',cursor='nonsense'))
+        self.assertEqual(resp['error']['code'],'INVALID_PARAMS')
+
     def test_thread_tree_returns_the_reconstructed_tree(self):
         reply=self.a.ingest(b'From: b@example.invalid\r\nSubject: Re: invoice\r\n'
                             b'Message-ID: <reply@example.invalid>\r\nIn-Reply-To: <test@example.invalid>\r\n\r\nReply.\r\n')

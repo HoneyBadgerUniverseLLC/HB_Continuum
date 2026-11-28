@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from hb_engine.dispatch import Archive
 from hb_engine.facebook import import_files
-from hb_engine.unified import search_unified, search_unified_count, search_unified_page
+from hb_engine.unified import (search_unified, search_unified_count,
+                               search_unified_page, timeline_page)
 
 class UnifiedSearchTests(unittest.TestCase):
     def setUp(self):
@@ -239,6 +240,114 @@ class UnifiedPaginationTests(unittest.TestCase):
         result=search_unified_page(self.root,'a:b',limit=10)
         self.assertEqual(result['items'],[])
         self.assertFalse(result['cancelled'])
+
+
+class TimelineKeysetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.root=Path(self.tmp.name)
+        self.a=Archive(self.root)
+        for day, subject in ((1,'First'),(2,'Second'),(3,'Third'),(4,'Fourth')):
+            self.a.ingest(f'From: a@example.invalid\r\nSubject: {subject}\r\n'
+                          f'Date: Mon, 0{day} Jan 2024 09:00:00 +0000\r\n'
+                          f'Message-ID: <m{day}@example.invalid>\r\n\r\nBody {day}'
+                          .encode())
+    def tearDown(self):
+        self.a.db.close(); self.tmp.cleanup()
+
+    def test_pages_walk_every_record_once_in_order(self):
+        seen=[]
+        cursor=None
+        while True:
+            page=timeline_page(self.root, cursor, limit=2)
+            seen.extend(item['title'] for item in page['items'])
+            cursor=page['next_cursor']
+            if cursor is None:
+                break
+        self.assertEqual(seen,['Fourth','Third','Second','First'])
+
+    def test_keyset_walks_past_any_offset_ceiling(self):
+        cursor=None
+        pages=0
+        while True:
+            page=timeline_page(self.root, cursor, limit=1)
+            self.assertEqual(len(page['items']),1)
+            pages+=1
+            cursor=page['next_cursor']
+            if cursor is None:
+                break
+        self.assertEqual(pages,4)
+
+    def test_ascending_order_is_the_mirror_image(self):
+        first=timeline_page(self.root, None, limit=2, order='asc')
+        self.assertEqual([i['title'] for i in first['items']],['First','Second'])
+        second=timeline_page(self.root, first['next_cursor'], limit=2, order='asc')
+        self.assertEqual([i['title'] for i in second['items']],['Third','Fourth'])
+        self.assertIsNone(second['next_cursor'])
+
+    def test_cursor_is_opaque_and_validated(self):
+        page=timeline_page(self.root, None, limit=2)
+        self.assertNotIn('2024', page['next_cursor'])
+        for bad in ('', 'not-a-cursor', 'eyJ0Ijoid3JvbmcifQ'):
+            with self.assertRaises(ValueError):
+                timeline_page(self.root, bad, limit=2)
+
+    def test_sources_and_cursor_survive_a_mixed_archive(self):
+        posts=self.root/'posts.json'
+        posts.write_text(json.dumps({'your_posts':[
+            {'timestamp': 1704200000, 'data': [{'post': 'Mixed timeline post'}]}]}))
+        import_files([str(posts)], self.root)
+        items=[]
+        cursor=None
+        while True:
+            page=timeline_page(self.root, cursor, limit=2,
+                               sources=('email','facebook'))
+            items.extend(page['items'])
+            cursor=page['next_cursor']
+            if cursor is None:
+                break
+        self.assertEqual(len(items),5)
+        self.assertIn('facebook',{item['source'] for item in items})
+        stamps=[item['timestamp'] for item in items]
+        self.assertEqual(stamps, sorted(stamps, reverse=True))
+
+    def test_limit_must_be_positive(self):
+        with self.assertRaises(ValueError):
+            timeline_page(self.root, None, limit=0)
+
+    def test_undated_records_trail_the_dated_ones(self):
+        undated = 'u' * 64
+        self.a.db.execute('INSERT INTO messages(hash,subject,sender,date,body) '
+                          "VALUES(?,'Undated','a@example.invalid','','Body')", (undated,))
+        self.a.db.execute('INSERT INTO search(hash,subject,sender,body) '
+                          "VALUES(?,'Undated','a@example.invalid','Body')", (undated,))
+        self.a.db.commit()
+        items=[]
+        cursor=None
+        while True:
+            page=timeline_page(self.root, cursor, limit=3)
+            items.extend(page['items'])
+            cursor=page['next_cursor']
+            if cursor is None:
+                break
+        self.assertEqual(len(items),5)
+        self.assertEqual(items[-1]['record_id'], undated)
+        self.assertIsNone(items[-1]['timestamp'])
+
+    def test_cli_prints_a_page_and_its_cursor(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from hb_engine import dispatch as dispatch_module
+        page=timeline_page(self.root, None, limit=2)
+        with mock.patch.object(dispatch_module, 'Archive',
+                               lambda root: SimpleNamespace(root=self.root, db=self.a.db)):
+            self.assertEqual(dispatch_module.main(
+                ['--archive', str(self.root), 'timeline', '--limit', '2']), 0)
+            self.assertEqual(dispatch_module.main(
+                ['--archive', str(self.root), 'timeline',
+                 '--cursor', page['next_cursor']]), 0)
+            self.assertEqual(dispatch_module.main(
+                ['--archive', str(self.root), 'timeline', '--cursor', 'nonsense']), 1)
 
 
 if __name__=='__main__':
