@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import PinToDossier from "./PinToDossier.vue";
 
 const props = defineProps<{ onError: (message: string) => void; onChanged: () => void }>();
 
@@ -41,6 +42,9 @@ const order = ref<"asc" | "desc">("asc");
 const includeDocuments = ref(true);
 const fromDate = ref("");
 const toDate = ref("");
+const deepMode = ref(false);
+const cursor = ref<string | null>(null);
+const canLoadMore = ref(false);
 const canPrev = computed(() => offset.value > 0);
 const canNext = computed(() => rows.value.length === pageSize);
 
@@ -76,9 +80,85 @@ async function refresh() {
   }
 }
 
+function resetCursor() {
+  cursor.value = null;
+  canLoadMore.value = false;
+  rows.value = [];
+}
+
+async function loadDeep(reset: boolean) {
+  loading.value = true;
+  try {
+    if (reset) {
+      cursor.value = null;
+      rows.value = [];
+    }
+    const after = fromDate.value
+      ? Math.floor(new Date(`${fromDate.value}T00:00:00Z`).getTime() / 1000)
+      : undefined;
+    const before = toDate.value
+      ? Math.floor(new Date(`${toDate.value}T00:00:00Z`).getTime() / 1000) + 86400
+      : undefined;
+    const page = (await invoke("timeline_page", {
+      params: {
+        cursor: cursor.value,
+        limit: pageSize,
+        order: order.value,
+        sender: selectedSender.value ?? undefined,
+        after,
+        before,
+        sources:
+          includeDocuments.value && !selectedSender.value ? ["email", "document"] : ["email"],
+      },
+    })) as {
+      items: {
+        source: string;
+        record_id: string;
+        hash: string | null;
+        title: string;
+        actor: string;
+        date: string;
+      }[];
+      next_cursor: string | null;
+    };
+    rows.value = rows.value.concat(
+      page.items.map((item) => ({
+        source: item.source as "email" | "document",
+        hash: item.hash,
+        record_id: item.record_id,
+        kind: "record",
+        subject: item.title,
+        sender: item.actor,
+        date: item.date,
+      })),
+    );
+    cursor.value = page.next_cursor;
+    canLoadMore.value = Boolean(page.next_cursor);
+  } catch (e) {
+    props.onError(String(e));
+  } finally {
+    loading.value = false;
+  }
+}
+
+function toggleDeep() {
+  detail.value = null;
+  if (deepMode.value) {
+    void loadDeep(true);
+  } else {
+    resetCursor();
+    void refresh();
+  }
+}
+
 function filter(sender: string | null) {
   selectedSender.value = sender;
   offset.value = 0;
+  cursor.value = null;
+  if (deepMode.value) {
+    void loadDeep(true);
+    return;
+  }
   detail.value = null;
   void refresh();
 }
@@ -92,6 +172,10 @@ function turn(direction: -1 | 1) {
 function applyRange() {
   offset.value = 0;
   detail.value = null;
+  if (deepMode.value) {
+    void loadDeep(true);
+    return;
+  }
   void refresh();
 }
 
@@ -105,6 +189,10 @@ function setOrder(next: "asc" | "desc") {
   order.value = next;
   offset.value = 0;
   detail.value = null;
+  if (deepMode.value) {
+    void loadDeep(true);
+    return;
+  }
   void refresh();
 }
 
@@ -125,6 +213,10 @@ async function open(row: TimelineRow) {
 function toggleDocuments() {
   offset.value = 0;
   detail.value = null;
+  if (deepMode.value) {
+    void loadDeep(true);
+    return;
+  }
   void refresh();
 }
 
@@ -176,8 +268,15 @@ onMounted(() => {
       <button :disabled="loading" @click="setOrder(order === 'asc' ? 'desc' : 'asc')">
         {{ order === "asc" ? "Oldest first" : "Newest first" }}
       </button>
-      <button :disabled="loading || !canPrev" @click="turn(-1)">Previous</button>
-      <button :disabled="loading || !canNext" @click="turn(1)">Next</button>
+      <button :disabled="loading || !canPrev || deepMode" @click="turn(-1)">Previous</button>
+      <button :disabled="loading || !canNext || deepMode" @click="turn(1)">Next</button>
+      <label class="documents-toggle">
+        <input v-model="deepMode" type="checkbox" @change="toggleDeep" />
+        Deep browse (no row limit)
+      </label>
+      <button v-if="deepMode" :disabled="loading || !canLoadMore" @click="loadDeep(false)">
+        Load more
+      </button>
       <label class="range">
         From
         <input v-model="fromDate" type="date" @change="applyRange" />
@@ -240,6 +339,9 @@ onMounted(() => {
           </li>
         </ul>
         <p v-if="!rows.length && !loading" class="meta">No entries in this archive.</p>
+        <p v-if="deepMode && canLoadMore" class="meta">
+          Scroll pages are keyed by position, so no entry is skipped or repeated.
+        </p>
       </div>
     </div>
 
@@ -259,6 +361,13 @@ onMounted(() => {
         </button>
       </div>
       <p v-if="collectionNotice" class="notice">{{ collectionNotice }}</p>
+      <div class="row">
+        <PinToDossier
+          :source-type="detail.record_id ? 'document' : 'email'"
+          :record-id="detail.record_id || detail.hash"
+          :quote="detail.subject || detail.source_key || ''"
+        />
+      </div>
       <pre class="body">{{ detail.body }}</pre>
     </section>
   </section>

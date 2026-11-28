@@ -15,6 +15,7 @@ gap in the archive stays visible instead of silently flattening the tree.
 """
 
 import re
+import sqlite3
 from datetime import datetime, timezone
 from email.parser import BytesHeaderParser
 from email.utils import getaddresses
@@ -227,3 +228,66 @@ def render_text(tree_data: dict) -> str:
 
     walk(tree_data['node'])
     return '\n'.join(lines)
+
+
+def context(db, root, record_hash: str, window_days: int = 30) -> dict:
+    """Thread plus nearby non-email records from the same participants.
+
+    The window is measured from the thread's own span, widened by
+    *window_days* on each side, so a conversation can be read against what
+    else was happening with the same people at the time.
+    """
+    data = tree(db, record_hash, window_days, Path(root) / 'raw')
+    nodes = build(db, window_days, Path(root) / 'raw')['nodes']
+    members = [nodes[key] for key in _flatten(data['node'])]
+    participants = sorted({node['sender'].strip().lower()
+                           for node in members if node['sender'].strip()})
+    stamps = [node['timestamp'] for node in nodes.values()
+              if node['timestamp'] and not node['placeholder']]
+    if stamps:
+        start = min(stamps) - window_days * 86400
+        end = max(stamps) + window_days * 86400
+    else:
+        start = end = None
+    related = _related_records(root, participants, start, end)
+    return {'thread': data, 'participants': participants,
+            'window': {'after': start, 'before': end},
+            'related': related}
+
+
+def _flatten(node: dict) -> list[str]:
+    keys = [node['hash']]
+    for child in node['children']:
+        keys.extend(_flatten(child))
+    return keys
+
+
+def _related_records(root, participants, start, end, limit: int = 200) -> list[dict]:
+    """Catalog records by the same participants, nearest in time first."""
+    from .catalog import Catalog
+    base = Path(root)
+    if not (base / 'catalog.sqlite3').is_file() or not participants:
+        return []
+    placeholders = ','.join('?' for _ in participants)
+    sql = ('SELECT record_id, source_type, source_key, record_kind, actor, occurred_at '
+           'FROM records WHERE lower(actor) IN (' + placeholders + ')')
+    params: list[Any] = list(participants)
+    if start is not None:
+        sql += " AND CAST(strftime('%s', occurred_at) AS INTEGER)>=?"
+        params.append(int(start))
+    if end is not None:
+        sql += " AND CAST(strftime('%s', occurred_at) AS INTEGER)<=?"
+        params.append(int(end))
+    sql += ' ORDER BY occurred_at DESC LIMIT ?'
+    params.append(limit)
+    catalog = Catalog(base)
+    try:
+        try:
+            rows = catalog.db.execute(sql, params).fetchall()
+        except sqlite3.OperationalError:
+            return []
+    finally:
+        catalog.close()
+    return [{'source': source, 'record_id': record, 'title': key or '',
+             'kind': kind, 'actor': actor or '', 'date': occurred or ''}
+            for record, source, key, kind, actor, occurred in rows]

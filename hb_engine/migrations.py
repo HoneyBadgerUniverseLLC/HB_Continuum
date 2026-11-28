@@ -367,6 +367,25 @@ RESEARCH_V6 = (
     'ON research_conversations(workspace, updated_at DESC)',
 )
 
+RESEARCH_V7 = (
+    'CREATE TABLE IF NOT EXISTS dossiers('
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'workspace TEXT NOT NULL REFERENCES workspaces(name) ON DELETE CASCADE, '
+    'name TEXT NOT NULL, summary TEXT NOT NULL DEFAULT \'\', '
+    'created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(workspace, name))',
+    'CREATE TABLE IF NOT EXISTS dossier_items('
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'dossier_id INTEGER NOT NULL REFERENCES dossiers(id) ON DELETE CASCADE, '
+    'position INTEGER NOT NULL, '
+    "source_type TEXT NOT NULL CHECK (source_type IN ('email','facebook','document','journal')), "
+    'record_id TEXT NOT NULL, pinned_quote TEXT NOT NULL DEFAULT \'\', '
+    'investigator_note TEXT NOT NULL DEFAULT \'\', tags TEXT NOT NULL DEFAULT \'\', '
+    'added_at TEXT NOT NULL, UNIQUE(dossier_id, source_type, record_id))',
+    'CREATE INDEX IF NOT EXISTS dossier_items_by_position '
+    'ON dossier_items(dossier_id, position)',
+    'CREATE INDEX IF NOT EXISTS dossiers_by_workspace ON dossiers(workspace, updated_at DESC)',
+)
+
 MIGRATIONS = {
     'archive': {1: ARCHIVE_V1, 2: ARCHIVE_V2, 3: ARCHIVE_V3, 4: ARCHIVE_V4,
                 5: ARCHIVE_V5, 6: ARCHIVE_V6, 7: ARCHIVE_V7,
@@ -374,7 +393,7 @@ MIGRATIONS = {
                 9: ARCHIVE_V9,
                 10: ARCHIVE_V10},
     'research': {1: RESEARCH_V1, 2: RESEARCH_V2, 3: RESEARCH_V3, 4: RESEARCH_V4,
-                 5: RESEARCH_V5, 6: RESEARCH_V6},
+                 5: RESEARCH_V5, 6: RESEARCH_V6, 7: RESEARCH_V7},
     'catalog': {1: CATALOG_V1, 2: CATALOG_V2, 3: CATALOG_V3, 4: CATALOG_V4,
                 5: CATALOG_V5},
 }
