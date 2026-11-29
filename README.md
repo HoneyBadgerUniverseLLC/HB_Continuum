@@ -198,6 +198,19 @@ Browse the whole timeline without a row cap:
 python3 dispatch.py --archive ~/HB_Continuum_Archive timeline --limit 200
 ```
 
+Inspect several archives and plan a consolidation before anything is written:
+
+```sh
+python3 dispatch.py --archive ~/Archive consolidate inspect ~/OldA ~/OldB
+python3 dispatch.py --archive ~/Archive consolidate preview ~/OldA ~/OldB --out ~/Merged
+```
+
+Both are read-only: sources are opened `mode=ro`, encrypted ones only with a
+password you supply, and the preview reports unique-versus-duplicate messages,
+deduplicated preserved content, name collisions between dossiers/collections/
+entities, and whether the destination has room. Writing the merged archive is
+not implemented yet.
+
 Rotate an encrypted archive's password without re-encrypting preserved objects:
 
 ```sh

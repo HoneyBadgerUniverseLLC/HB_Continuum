@@ -58,7 +58,8 @@ byte-identical content.
 | Password change (rekey + rewrap) | Implemented: `dispatch.py change-password` rekeys every SQLCipher database and rewraps the content key; a failure rekeys back to the old key and leaves the descriptor untouched (`PasswordRotationTests`). Preserved objects are never re-encrypted. |
 | Inactivity auto-lock (IPC) | Implemented: an unlocked encrypted archive locks itself after `auto_lock_minutes` idle and answers `ARCHIVE_LOCKED` until unlocked; unlock/status/ping are never blocked (`AutoLockTests`). |
 | Keyring-consented unlock, desktop lock UI | **Not implemented.** |
-| Archive consolidation / migration utility | **Not implemented.** |
+| Archive consolidation: inspection and preview | Implemented: read-only inspection of every source (schema versions, encryption, counts, missing copies, verification) and a plan with cross-source dedupe accounting, name collisions, space estimate and overlap refusal (`tests/test_consolidate.py`). |
+| Archive consolidation: execution into a new archive | **Not implemented.** |
 | Unified workstation (archive manager, import centre, lock UI) | **Not implemented.** |
 | Historical-intelligence workflows beyond existing retrieval | **Not implemented.** |
 | Packaged v2.5 desktop artefacts | **Not built.** The published v2.0.0 release has no macOS artefact at all. |

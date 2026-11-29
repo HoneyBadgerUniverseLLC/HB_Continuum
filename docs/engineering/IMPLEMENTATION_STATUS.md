@@ -93,7 +93,9 @@ the release was qualified, not what it contains.
 | Preserve mode for Facebook and other static export trees | `preserve-social` | Implemented | `tests/test_objects.py` (`SocialExportPreservationTests`) |
 | Preservation versus index coverage reporting | `preserve-coverage` | Implemented | `tests/test_objects.py` |
 | Password change: SQLCipher rekey plus content-key rewrap, with rollback | `password-rotation` | Implemented | `tests/test_encryption.py` (`PasswordRotationTests`) |
-| Consolidated multi-archive migration | `archive-consolidation` | Not yet committed | No implementation in this tree |
+| Read-only multi-archive inspection (schema, counts, encryption, coverage, problems) | `consolidate-inspect` | Implemented | `tests/test_consolidate.py` |
+| Consolidation preview: dedupe accounting, name collisions, space estimate, overlap refusal | `consolidate-preview` | Implemented | `tests/test_consolidate.py` |
+| Consolidation execution into a new archive | `consolidate-execute` | Not yet committed | Preview and inspection only |
 | Inactivity auto-lock for encrypted archives (IPC) | `auto-lock` | Implemented | `tests/test_ipc.py` (`AutoLockTests`) |
 | MCP server refuses encrypted archives instead of failing obscurely | `mcp-lock-refusal` | Implemented | `tests/test_mcp_server.py` |
 | Sealed raw message store for encrypted archives | `sealed-raw-store` | Implemented | `tests/test_rawstore.py` |
