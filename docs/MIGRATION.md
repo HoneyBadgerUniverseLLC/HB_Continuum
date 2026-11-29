@@ -299,6 +299,62 @@ Store backups on encrypted storage and test restoring them. Migration
 snapshots contain no `raw/` files, so they cannot reconstruct an archive on
 their own.
 
+## Consolidating several archives
+
+Combining an old HB Dispatch archive, a Facebook-era catalog and a current
+archive means one destination must hold all of their history. Consolidation
+therefore always builds a **new** archive and never converts a source in place.
+
+```sh
+# 1. Look at every source. Read-only; encrypted sources need a password.
+python3 dispatch.py --archive ~/Archive consolidate inspect ~/OldA ~/OldB
+
+# 2. Plan the merge: dedupe accounting, name collisions, space estimate.
+python3 dispatch.py --archive ~/Archive consolidate preview ~/OldA ~/OldB --out ~/Merged
+
+# 3. Build it. Prompts for confirmation unless --yes is given.
+python3 dispatch.py --archive ~/Archive consolidate execute ~/OldA ~/OldB \
+    --out ~/Merged --encrypt
+```
+
+What the migration guarantees:
+
+- **Sources are only ever read.** Every source connection is opened `mode=ro`
+  with `PRAGMA query_only`, and a source is never written, rekeyed or repaired.
+- **Identical content is stored once.** Messages are re-ingested from their
+  preserved copies, so identical bytes collapse onto one row; preserved objects
+  are re-sealed under the destination's own content key and deduplicated by
+  content hash. Ciphertext never crosses archives, so no relationship between
+  two private archives is exposed by the merge.
+- **Identifiers stay put where they can.** Message identity is the SHA-256 of the
+  message, catalog records and source files are content-addressed, so those
+  survive unchanged. Integer ids that must change (journal entries, collections,
+  dossiers, research conversations, entity ids) are recorded in an explicit map
+  inside the destination, and every dependent reference — collection items,
+  dossier items, aliases, mentions — is rewritten through it.
+- **Nothing user-authored is merged silently.** Two archives can both contain a
+  dossier called "Ledger". Both are kept; the second is renamed to
+  `Ledger [<source>]` and the rename is reported. Identical journal notes are
+  recognised by their content and are not duplicated.
+- **Interruption is recoverable.** Progress is recorded per source and per stage
+  inside the destination's own catalog database (never in a plaintext file next
+  to an encrypted archive). Re-running the same command resumes and never
+  duplicates run history, research material or preserved objects.
+- **The destination is validated before it is offered.** The report covers
+  `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, message/record/index
+  coverage and full verification of every preserved object.
+- **The active archive is never switched.** The command prints the report and
+  stops. Point `--archive` (or the desktop app) at the new directory yourself
+  once you are satisfied.
+
+Consolidating encrypted sources requires their passwords and produces a
+destination that is either encrypted (`--encrypt`) or not — never a silent
+decryption. Unlock an encrypted source and destination with
+`python3 dispatch.py --archive <archive> encryption-unlock`.
+
+Keep the originals. Consolidation does not delete, rekey or modify a source, so
+the old archives remain usable with the build that created them.
+
 ## Adding a migration
 
 1. Add the next integer version to `MIGRATIONS` in `migrations.py` for the

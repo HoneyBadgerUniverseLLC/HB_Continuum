@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Honey Badger Universe
 """Read-only inspection and consolidation planning for several archives."""
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -199,3 +201,237 @@ class CliTests(ArchiveBuilder):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def research_material(root, dossier_name='Ledger', journal_title='First note'):
+    """Add a journal entry, a collection and a dossier to an archive."""
+    from hb_engine import dossier as dossier_module
+    archive = Archive(root)
+    research = Research(archive)
+    try:
+        entry_id = research.journal_create(journal_title, 'Body of the note')['id']
+        collection_id = research.collection_create('General', 'Evidence')['id']
+        first = archive.db.execute('SELECT hash FROM messages LIMIT 1').fetchone()
+        if first is not None:
+            research.collection_add(collection_id, 'email', first[0], note='seen')
+        dossier_id = dossier_module.create(research.db, dossier_name)['id']
+        dossier_module.add_item(research.db, dossier_id, 'journal', str(entry_id),
+                                quote='Body of the note', note='investigator note')
+        return {'entry_id': entry_id, 'collection_id': collection_id,
+                'dossier_id': dossier_id}
+    finally:
+        research.close()
+        archive.db.close()
+
+
+class ExecuteTests(ArchiveBuilder):
+    def approve(self, plan):
+        self.approved = plan
+        return True
+
+    def test_execute_merges_sources_and_deduplicates_messages(self):
+        first = self.build('a', [('Shared', 'shared@e.invalid'), ('Only A', 'a@e.invalid')])
+        second = self.build('b', [('Shared', 'shared@e.invalid'), ('Only B', 'b@e.invalid')])
+        destination = self.base / 'merged'
+        report = consolidate.execute([first, second], destination, approve=self.approve)
+        self.assertTrue(report['ok'], report['problems'])
+        self.assertEqual(report['status'], 'complete')
+        self.assertEqual(report['coverage']['messages'], 3)
+        self.assertEqual(report['coverage']['message_index'], 3)
+        self.assertIsNotNone(self.approved)
+        again = consolidate.inspect_source(destination)
+        self.assertEqual(again['messages'], 3)
+        self.assertEqual(again['problems'], [])
+        # identical bytes are stored once even though two sources carried them
+        self.assertLessEqual(again['objects'], report['objects']['objects'])
+
+    def test_execute_finds_merged_content_by_search(self):
+        first = self.build('a', [('Unique Alpha', 'a@e.invalid')])
+        second = self.build('b', [('Unique Bravo', 'b@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first, second], destination, approve=self.approve)
+        from hb_engine import unified
+        hits = unified.search_unified(destination, 'Unique')
+        self.assertEqual(len(hits), 2)
+
+    def test_execute_requires_approval_and_writes_nothing_when_declined(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        with self.assertRaises(consolidate.ConsolidationError):
+            consolidate.execute([first], destination)
+        with self.assertRaises(consolidate.ConsolidationError):
+            consolidate.execute([first], destination, approve=lambda plan: False)
+        self.assertFalse(destination.exists())
+
+    def test_execute_refuses_a_destination_that_holds_another_archive(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        other = self.build('b', [('Beta', 'b@e.invalid')])
+        with self.assertRaises(consolidate.ConsolidationError):
+            consolidate.execute([first], other, approve=self.approve)
+        with self.assertRaises(consolidate.ConsolidationError):
+            consolidate.execute([first], first / 'nested', approve=self.approve)
+
+    def test_execute_refuses_a_non_empty_directory(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'busy'
+        destination.mkdir()
+        (destination / 'notes.txt').write_text('mine', encoding='utf-8')
+        with self.assertRaises(consolidate.ConsolidationError):
+            consolidate.execute([first], destination, approve=self.approve)
+
+    def test_execute_never_writes_to_the_sources(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')], documents=1)
+        before = {path: path.stat().st_mtime_ns
+                  for path in first.rglob('*') if path.is_file()}
+        consolidate.execute([first], self.base / 'merged', approve=self.approve)
+        after = {path: path.stat().st_mtime_ns
+                 for path in first.rglob('*') if path.is_file()}
+        self.assertEqual(before, after)
+
+    def test_execute_carries_research_material_and_remaps_ids(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        research_material(first, dossier_name='Ledger', journal_title='Only note')
+        destination = self.base / 'merged'
+        report = consolidate.execute([first], destination, approve=self.approve)
+        self.assertTrue(report['ok'], report['problems'])
+        research = Research(Archive(destination))
+        try:
+            entries = research.journal_list()
+            self.assertEqual([entry['title'] for entry in entries], ['Only note'])
+            from hb_engine import dossier as dossier_module
+            dossiers = dossier_module.list_dossiers(research.db)
+            self.assertEqual([item['name'] for item in dossiers], ['Ledger'])
+            items = dossier_module.items(research.db, dossiers[0]['id'])
+            self.assertEqual(len(items), 1)
+            # the journal reference must point at the copy that exists here
+            self.assertEqual(str(items[0]['record_id']), str(entries[0]['id']))
+        finally:
+            research.close()
+
+    def test_execute_keeps_same_named_dossiers_apart(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        second = self.build('b', [('Beta', 'b@e.invalid')])
+        research_material(first, dossier_name='Ledger', journal_title='Note A')
+        research_material(second, dossier_name='Ledger', journal_title='Note B')
+        destination = self.base / 'merged'
+        report = consolidate.execute([first, second], destination, approve=self.approve)
+        self.assertTrue(report['ok'], report['problems'])
+        from hb_engine import dossier as dossier_module
+        research = Research(Archive(destination))
+        try:
+            names = [item['name'] for item in dossier_module.list_dossiers(research.db)]
+            self.assertEqual(len(names), 2, names)
+            self.assertIn('Ledger', names)
+            self.assertTrue(any(name != 'Ledger' for name in names))
+            entries = [entry['title'] for entry in research.journal_list()]
+            self.assertEqual(sorted(entries), ['Note A', 'Note B'])
+        finally:
+            research.close()
+
+    def test_execute_resumes_an_interrupted_migration_without_duplicating(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid'), ('Bravo', 'b@e.invalid')])
+        second = self.build('b', [('Charlie', 'c@e.invalid')])
+        destination = self.base / 'merged'
+        calls = []
+
+        def progress(stage, source, counts):
+            calls.append(stage)
+            if stage == 'catalog':
+                raise RuntimeError('interrupted on purpose')
+
+        with self.assertRaises(RuntimeError):
+            consolidate.execute([first, second], destination, approve=self.approve,
+                                progress=progress)
+        self.assertIn('catalog', calls)
+        report = consolidate.execute([first, second], destination, approve=self.approve)
+        self.assertTrue(report['ok'], report['problems'])
+        self.assertTrue(report['resumed'])
+        self.assertEqual(report['coverage']['messages'], 3)
+
+    def test_execute_records_that_the_destination_is_not_active(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        report = consolidate.execute([first], self.base / 'merged', approve=self.approve)
+        self.assertIn('NOT the active archive', report['next_step'])
+        self.assertFalse(report['encrypted'])
+
+    def test_execute_into_an_encrypted_destination(self):
+        from hb_engine import db, encryption
+        from hb_engine import objects_crypto
+        if not db.encryption_available() or not objects_crypto.available():
+            self.skipTest('sqlcipher3 and cryptography are required')
+        first = self.build('a', [('Secret Alpha', 'a@e.invalid')], documents=1)
+        destination = self.base / 'sealed'
+        report = consolidate.execute([first], destination, approve=self.approve,
+                                     encrypt=True, password='a long enough passphrase')
+        self.assertTrue(report['ok'], report['problems'])
+        self.assertTrue(report['encrypted'])
+        encryption.lock(destination)
+        locked = consolidate.inspect_source(destination)
+        self.assertTrue(locked['locked'])
+        self.assertFalse(locked['readable'])
+        self.assertTrue(consolidate.inspect_source(
+            destination, 'a long enough passphrase')['readable'])
+        for path in destination.rglob('*'):
+            if path.is_file() and path.suffix in ('.sqlite3', '.eml', '.txt'):
+                self.assertNotIn(b'Secret Alpha', path.read_bytes(), path)
+
+    def test_execute_rejects_a_locked_source(self):
+        from hb_engine import db, encryption
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        root = self.base / 'sealed-source'
+        encryption.create(root, 'a long enough passphrase')
+        try:
+            archive = Archive(root)
+            try:
+                archive.ingest(message('Locked', 'l@e.invalid'))
+            finally:
+                archive.db.close()
+        finally:
+            encryption.lock(root)
+        with self.assertRaises(consolidate.ConsolidationError):
+            consolidate.execute([root], self.base / 'merged', approve=self.approve)
+
+    def test_execute_refuses_a_destination_without_room(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        with self.assertRaises(consolidate.ConsolidationError):
+            consolidate.execute([first], destination, approve=self.approve,
+                                free_bytes=1)
+        self.assertFalse(destination.exists())
+
+    def test_execute_writes_no_plaintext_metadata_files(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        stray = [path.name for path in destination.glob('*.json')]
+        self.assertEqual(stray, [])
+
+
+class ExecuteCliTests(ArchiveBuilder):
+    def run_cli(self, *argv):
+        from hb_engine import dispatch
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dispatch.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cli_execute_builds_a_new_archive(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        code, out, err = self.run_cli('consolidate', 'execute', str(first),
+                                      '--out', str(destination), '--yes')
+        self.assertEqual(code, 0, err)
+        self.assertIn('messages', out)
+        self.assertTrue((destination / 'archive.sqlite3').is_file())
+        self.assertIn('messages a', err)
+
+    def test_cli_execute_without_approval_writes_nothing(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        with mock.patch('builtins.input', return_value='n'):
+            code, _, err = self.run_cli('consolidate', 'execute', str(first),
+                                        '--out', str(destination))
+        self.assertEqual(code, 1)
+        self.assertIn('not approved', err)
+        self.assertFalse(destination.exists())
