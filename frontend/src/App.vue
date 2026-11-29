@@ -31,6 +31,11 @@ interface Stats {
 interface EncryptionStatus {
   encrypted: boolean;
   unlocked: boolean;
+  auto_lock?: {
+    enabled: boolean;
+    idle_limit_seconds: number;
+    seconds_remaining: number | null;
+  };
 }
 
 const tabs = [
@@ -123,6 +128,8 @@ async function refreshEncryption() {
       stats.value = null;
     }
     await refreshKeychain();
+    if (encryption.value.encrypted && encryption.value.unlocked) startCountdown();
+    else stopCountdown();
   } catch (e) {
     error.value = String(e);
   }
@@ -277,11 +284,55 @@ async function forgetKeychainPassword() {
   }
 }
 
+/**
+ * Idle lock countdown. Polling `encryption_status` is passive on the engine
+ * side, so showing this cannot keep an idle archive open.
+ */
+const lockCountdown = ref("");
+let countdownTimer: number | undefined;
+
+function updateCountdown() {
+  const autoLock = encryption.value.auto_lock;
+  if (!encryption.value.encrypted || !encryption.value.unlocked || !autoLock?.enabled
+      || autoLock.seconds_remaining === null) {
+    lockCountdown.value = "";
+    return;
+  }
+  const total = Math.max(0, autoLock.seconds_remaining);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  lockCountdown.value = `Locks after ${minutes}:${String(seconds).padStart(2, "0")} idle`;
+}
+
+function startCountdown() {
+  stopCountdown();
+  updateCountdown();
+  countdownTimer = window.setInterval(() => {
+    const autoLock = encryption.value.auto_lock;
+    if (!autoLock?.enabled || autoLock.seconds_remaining === null) {
+      updateCountdown();
+      return;
+    }
+    autoLock.seconds_remaining = Math.max(0, autoLock.seconds_remaining - 1);
+    updateCountdown();
+    if (autoLock.seconds_remaining === 0) void refreshEncryption();
+  }, 1000);
+}
+
+function stopCountdown() {
+  if (countdownTimer !== undefined) {
+    window.clearInterval(countdownTimer);
+    countdownTimer = undefined;
+  }
+  lockCountdown.value = "";
+}
+
 async function lockArchive() {
   error.value = "";
   password.value = "";
   try {
     encryption.value = (await invoke("encryption_lock")) as EncryptionStatus;
+    stopCountdown();
     stats.value = null;
   } catch (e) {
     error.value = String(e);
@@ -324,7 +375,10 @@ onMounted(() => {
   void refreshArchive();
   window.addEventListener("keydown", handleShortcut);
 });
-onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
+onUnmounted(() => {
+  window.removeEventListener("keydown", handleShortcut);
+  stopCountdown();
+});
 </script>
 
 <template>
@@ -514,6 +568,7 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
         {{ stats.catalog.records.toLocaleString() }} catalog records
       </span>
       <span v-else>No archive statistics yet.</span>
+      <span v-if="lockCountdown" class="status-warn">{{ lockCountdown }}</span>
       <span v-if="verifyResult" :class="verifyResult.bad.length ? 'status-error' : 'status-ok'">
         {{ verifyResult.checked }} checked · {{ verifyResult.bad.length }} failed
       </span>
@@ -732,6 +787,10 @@ button:disabled {
 }
 .status-error {
   color: var(--hb-error-text);
+}
+.status-warn {
+  color: var(--hb-warning-text);
+  font-weight: 600;
 }
 @media (max-width: 720px) {
   .body {

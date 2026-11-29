@@ -97,11 +97,26 @@ python3 dispatch.py --archive ~/encrypted-archive keychain forget
 - In the desktop app the same thing is a checkbox on the unlock panel, and the
   saved credential can be forgotten from the header or the unlock panel.
 
+### Inactivity locking
+
+An unlocked encrypted archive locks itself after `auto_lock_minutes` idle
+minutes (default 15, `0` disables it). `ENCRYPTION.md`'s IPC section exposes
+the countdown, and the desktop app shows it in the status bar.
+
+Two details matter and are implemented deliberately:
+
+- **Status polls are passive.** `encryption_status`, `archive_status`,
+  `archive_manager` and `ping` are answered while locked and do **not** reset
+  the idle timer. A window that polls its own lock state therefore cannot keep
+  an idle archive open forever.
+- **Background jobs suspend the timer.** A running import or backup is activity.
+
 ### IPC
 
 The engine protocol exposes:
 
-- `encryption_status`
+- `encryption_status`, including `auto_lock`
+  (`enabled`, `idle_limit_seconds`, `seconds_remaining`)
 - `encryption_unlock` with either a `password` parameter or `use_keychain: true`
 - `encryption_lock`
 - `encryption_keychain_status`, `encryption_keychain_remember` (requires

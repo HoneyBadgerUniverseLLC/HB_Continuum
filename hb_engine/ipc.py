@@ -15,6 +15,13 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 
+# Methods that only report state. They are answered while the archive is locked
+# and, just as importantly, they do not count as user activity, so polling them
+# cannot hold an idle archive open.
+PASSIVE_METHODS = frozenset({
+    'ping', 'shutdown', 'encryption_status', 'encryption_unlock',
+    'archive_status', 'archive_manager', 'encryption_keychain_status'})
+
 def _error(request_id, code, message):
     return {'protocol_version': PROTOCOL_VERSION, 'request_id': request_id,
             'error': {'code': code, 'message': message}}
@@ -1625,6 +1632,15 @@ class IPCServer:
             return 0
         return max(0, minutes) * 60
 
+    def _auto_lock_status(self):
+        """Idle limit and time left, so the UI can show a countdown."""
+        limit = self._auto_lock_seconds()
+        if not limit:
+            return {'enabled': False, 'idle_limit_seconds': 0, 'seconds_remaining': None}
+        idle = _monotonic() - self._last_activity
+        return {'enabled': True, 'idle_limit_seconds': limit,
+                'seconds_remaining': max(0, int(limit - idle))}
+
     def _enforce_auto_lock(self):
         """Lock an idle encrypted archive before serving another request."""
         limit = self._auto_lock_seconds()
@@ -2241,21 +2257,23 @@ class IPCServer:
         request_id = request.get('request_id')
         method = request.get('method')
         # Status and lock-handling calls stay available while the archive is
-        # auto-locked; everything else is refused.
-        if method not in ('encryption_unlock', 'encryption_status', 'ping',
-                          'archive_status', 'archive_manager',
-                          'encryption_keychain_status', 'shutdown'):
+        # auto-locked, and they do not count as activity: a window that polls
+        # its own lock state must not keep an idle archive open forever.
+        passive = method in PASSIVE_METHODS
+        if not passive:
             try:
                 self._enforce_auto_lock()
             except IPCError as exc:
                 return _error(request_id, exc.code, exc.message)
-        self._last_activity = _monotonic()
+            self._last_activity = _monotonic()
         params = request.get('params', {}) if isinstance(request.get('params'), dict) else {}
         try:
             if method == 'ping':
                 return _result(request_id, {'pong': True, 'protocol_version': PROTOCOL_VERSION})
             if method == 'encryption_status':
-                return _result(request_id, _encryption_status(self.root))
+                return _result(request_id,
+                               {**_encryption_status(self.root),
+                                'auto_lock': self._auto_lock_status()})
             if method == 'encryption_unlock':
                 return _result(request_id, _encryption_unlock(self.root, params))
             if method == 'encryption_keychain_status':
