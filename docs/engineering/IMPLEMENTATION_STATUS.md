@@ -103,6 +103,7 @@ the release was qualified, not what it contains.
 | Single accessor for message bytes (plain or sealed) used by every reader | `rawstore-accessor` | Implemented | `tests/test_rawstore.py`, `tests/test_dispatch.py` |
 | Desktop archive manager: location, schema, lock state, storage by kind, preservation versus index coverage, object integrity, activity | `v25-archive-manager` | Implemented | `tests/test_ipc.py` (`ArchiveManagerTests`), `frontend/src/components/ArchiveManagerView.vue` |
 | Deep object re-hash as a cancellable job | `objects-audit-job` | Implemented | `tests/test_ipc.py` (`ArchiveManagerTests`), `tests/test_objects.py` |
+| Facebook export classification by whole-word file names plus record shape | `facebook-classification` | Implemented | `tests/test_facebook.py` (`ClassificationTests`) |
 | v2.5 unified import centre | `v25-import-centre` | Not yet committed | Existing per-source import views only |
 | Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
 | Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |

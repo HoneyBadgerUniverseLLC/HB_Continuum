@@ -460,3 +460,80 @@ class FacebookImportTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+class ClassificationTests(unittest.TestCase):
+    """File-name and JSON-shape classification must not invent records."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / 'archive'
+        self.root.mkdir()
+        self.export = Path(self.tmp.name) / 'export'
+        self.export.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, doc):
+        path = self.export / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc, ensure_ascii=False))
+        return path
+
+    def test_a_name_with_like_inside_another_word_is_not_reactions(self):
+        path = self.write('likely_stories.json', [
+            {'timestamp': 1700000000, 'data': [{'post': 'A story'}]}])
+        category, key, items = _extract_items(path, json.loads(path.read_text()))
+        self.assertEqual(category, 'posts')
+        self.assertEqual(len(items), 1)
+
+    def test_plural_and_grouped_names_still_classify(self):
+        cases = {
+            'likes_and_reactions.json': 'reactions',
+            'your_photos.json': 'media',
+            'your_videos.json': 'media',
+            'comments.json': 'comments',
+            'your_posts_1.json': 'posts',
+            'group_posts.json': 'posts',
+        }
+        for name, expected in cases.items():
+            doc = [{'timestamp': 1700000000, 'title': 'x'}]
+            category, _, _ = _extract_items(Path(name), doc)
+            self.assertEqual(category, expected, name)
+
+    def test_a_list_of_names_is_not_treated_as_posts(self):
+        path = self.write('friends.json', ['Ann', 'Bob', 'Cara'])
+        preview_result = preview([str(path)])
+        self.assertEqual(preview_result['files'][0]['category'], 'unknown')
+        self.assertEqual(preview_result['supported_records'], 0)
+        self.assertEqual(preview_result['unsupported_records'], 3)
+        imported = import_files([str(path)], self.root)
+        self.assertEqual(imported['records_imported'], 0)
+        self.assertEqual(imported['records_unsupported'], 3)
+        self.assertEqual(imported['files_unsupported'], 1)
+
+    def test_a_list_without_content_is_not_treated_as_posts(self):
+        path = self.write('search_history.json', [
+            {'timestamp': 1700000000, 'searches': ['term']},
+            {'timestamp': 1700000001, 'searches': ['other']},
+        ])
+        preview_result = preview([str(path)])
+        self.assertEqual(preview_result['files'][0]['category'], 'unknown')
+        imported = import_files([str(path)], self.root)
+        self.assertEqual(imported['records_imported'], 0)
+
+    def test_an_unfamiliar_name_with_real_records_is_still_imported(self):
+        path = self.write('activity.json', [
+            {'timestamp': 1700000000, 'data': [{'post': 'Hello'}]}])
+        imported = import_files([str(path)], self.root)
+        self.assertEqual(imported['records_imported'], 1)
+
+    def test_preservation_covers_a_file_that_indexing_rejects(self):
+        path = self.write('blocked.json', ['Ann', 'Bob'])
+        imported = import_files([str(path)], self.root, preserve=True)
+        self.assertEqual(imported['records_imported'], 0)
+        self.assertEqual(imported['objects_preserved'], 1)
+        from hb_engine import preserve
+        coverage = preserve.coverage(self.root)
+        self.assertGreaterEqual(coverage['preserved_only_associations'], 1)

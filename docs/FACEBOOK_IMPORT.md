@@ -109,11 +109,28 @@ data, so rebuilding does not alter records or provenance.
   inserted records.
 - `parse_errors` — files that failed JSON/UTF-8 parsing.
 
+## How a JSON file is classified
+
+Exports do not label their files, so the importer has to decide what each one
+holds. It reads the **whole words** in the file name first — `likes.json` and
+`likes_and_reactions.json` are reactions, `your_photos.json` is media,
+`your_posts_1.json` and `group_posts.json` are posts — so a name that merely
+contains those letters (`likely_stories.json`) is not misread.
+
+An unfamiliar name only becomes posts when the list actually looks like records:
+at least one object with a timestamp **and** something content-like (text,
+attachments, a title or a description). Friend lists, blocked accounts, search
+history and ad interests therefore stay **preserved but unindexed** rather than
+becoming thousands of empty posts. Nothing is deleted: Preserve mode still keeps
+the original file, which is exactly the difference between preservation coverage
+and index coverage.
+
 ## Limitations
 
 - Only posts, comments, messages, events, photos/videos, and reactions are
   imported. Some newer reaction layouts are detected where the shape matches;
-  unrecognized shapes are reported as unsupported.
+  unrecognized shapes are reported as unsupported, and their entries are counted
+  in `records_unsupported` so the totals never claim the file was empty.
 - Facebook exports often contain only the latest text plus an update
   timestamp. HB Continuum preserves that timestamp and keeps distinct
   exported versions as separate records, but it cannot reconstruct text

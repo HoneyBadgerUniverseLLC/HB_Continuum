@@ -7,7 +7,7 @@ user already exported, preserves each record's original JSON and the source
 file's SHA-256, and writes normalized records into the source-independent
 catalog database. Original export files are never modified or uploaded.
 """
-import hashlib, json
+import hashlib, json, re
 from datetime import datetime, timezone
 from pathlib import Path
 from .catalog import Catalog
@@ -25,6 +25,17 @@ LIST_KEYS = {
     'events': ('your_events', 'events', 'event_responses'),
     'reactions': ('reactions', 'reactions_v2'),
 }
+
+COMMENT_TOKENS = {'comment', 'comments'}
+REACTION_TOKENS = {'reaction', 'reactions', 'like', 'likes'}
+MEDIA_TOKENS = {'photo', 'photos', 'image', 'images', 'video', 'videos'}
+POST_TOKENS = {'post', 'posts', 'status', 'statuses'}
+
+# A bare list is only treated as records when its items look like records.
+SHAPE_TIME_KEYS = ('timestamp', 'timestamp_ms', 'creation_timestamp',
+                   'update_timestamp', 'start_timestamp')
+SHAPE_CONTENT_KEYS = ('data', 'attachments', 'title', 'post', 'description', 'content')
+
 
 class FacebookParseError(ValueError):
     pass
@@ -69,14 +80,60 @@ def _extract_items(path, doc):
                 return 'media', key, doc[key]
         return 'unknown', None, []
     if isinstance(doc, list):
-        if 'comment' in name:
-            return 'comments', 'comments', doc
-        if 'video' in name or 'photo' in name:
-            return 'media', 'media', doc
-        if 'reaction' in name or 'like' in name:
-            return 'reactions', 'reactions', doc
-        return 'posts', 'posts', doc
+        category = _classify_list(path, doc)
+        # Unrecognised lists keep their items so the preview and the import
+        # report can say how many entries were left unindexed, instead of
+        # claiming the file was empty.
+        return category, (None if category == 'unknown' else category), doc
     return 'unknown', None, []
+
+
+def _name_tokens(path):
+    """Whole words in a file name, so '"like"' cannot match '"likely"'."""
+    stem = Path(path).name.lower().rsplit('.', 1)[0]
+    return {token for token in re.split(r'[^a-z0-9]+', stem) if token}
+
+
+def _looks_like_records(items):
+    """Whether a bare list actually carries records.
+
+    Facebook exports contain dozens of JSON lists that are not activity: friend
+    lists, blocked accounts, search history, ad interests. Treating every list
+    as posts invented thousands of empty records, so a list has to show both a
+    timestamp and something content-like before it is imported.
+    """
+    dicts = [item for item in items if isinstance(item, dict)]
+    if not dicts:
+        return False
+    timed = False
+    content = False
+    for item in dicts:
+        for key in SHAPE_TIME_KEYS:
+            value = item.get(key)
+            if isinstance(value, (int, float)):
+                timed = True
+            elif isinstance(value, str) and value.strip().isdigit():
+                timed = True
+        for key in SHAPE_CONTENT_KEYS:
+            if item.get(key):
+                content = True
+        if timed and content:
+            return True
+    return False
+
+
+def _classify_list(path, items):
+    """Work out what a bare JSON list is from its name, then from its shape."""
+    tokens = _name_tokens(path)
+    if tokens & COMMENT_TOKENS:
+        return 'comments'
+    if tokens & REACTION_TOKENS:
+        return 'reactions'
+    if tokens & MEDIA_TOKENS:
+        return 'media'
+    if tokens & POST_TOKENS:
+        return 'posts'
+    return 'posts' if _looks_like_records(items) else 'unknown'
 
 def _norm_time(item, keys):
     for key in keys:
@@ -568,6 +625,7 @@ def import_files(paths, root, progress=None, cancel_event=None, preserve=None):
                 continue
             if category not in SUPPORTED:
                 counts['files_unsupported'] += 1
+                counts['records_unsupported'] += len(items)
                 counts['warnings'].append(f'{path}: unsupported category {category!r}')
                 if progress is not None: progress(done, total, str(path), 'unsupported')
                 continue
