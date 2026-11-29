@@ -109,6 +109,7 @@ the release was qualified, not what it contains.
 | Facebook export classification by whole-word file names plus record shape | `facebook-classification` | Implemented | `tests/test_facebook.py` (`ClassificationTests`) |
 | In-memory image preview for preserved objects (no decrypted temporary files) | `object-preview` | Implemented | `tests/test_ipc.py` (`ObjectPreviewTests`) |
 | Saved derived research with provenance (question, model, provider, scope, sources, citations, corrections) | `derived-research` | Implemented | `tests/test_derived.py` |
+| Thematic exploration: a topic's matches bucketed by year, with citations | `thematic-scan` | Implemented | `tests/test_themes.py` |
 | Deterministic chronological reconstruction with record identifiers | `chronology` | Implemented | `tests/test_derived.py` |
 | Archive-creation wizard records the Reference/Preserve choice in the archive | `creation-storage-mode` | Implemented | `tests/test_ipc.py` (`CreateArchiveStorageModeTests`), `OnboardingWizard.vue` |
 | Unified intake: survey any mix of inputs, then import with preserved/indexed/duplicate/unsupported counts kept separate | `intake` | Implemented | `tests/test_intake.py` (`SurveyTests`, `RunTests`, `CliTests`, `IpcTests`) |
