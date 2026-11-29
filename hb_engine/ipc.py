@@ -125,6 +125,55 @@ def _archive_status(root):
     }
 
 
+PREVIEW_MIMES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
+PREVIEW_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _object_preview(root, params):
+    """Return one preserved image, in memory, for display.
+
+    Bytes come straight from the store: nothing is written to a temporary file,
+    so a preview cannot leave decrypted content behind. Only raster images below
+    the size limit are served; anything else is refused rather than streamed.
+    """
+    import base64
+    from .objects import ObjectError, ObjectStore
+
+    object_id = params.get('object_id')
+    record_id = params.get('record_id')
+    if not isinstance(object_id, str) and not isinstance(record_id, str):
+        raise IPCError('INVALID_PARAMS', 'object_id or record_id is required')
+    store = ObjectStore(Path(root))
+    try:
+        if isinstance(object_id, str):
+            if not all(character in '0123456789abcdef' for character in object_id) \
+                    or len(object_id) > 64:
+                raise IPCError('INVALID_PARAMS', 'object_id is not a stored identifier')
+            info = store.get(object_id)
+        else:
+            row = store.db.execute(
+                'SELECT object_id FROM object_sources WHERE record_id=? '
+                'ORDER BY id LIMIT 1', (record_id,)).fetchone()
+            if row is None:
+                raise IPCError('NOT_FOUND', 'no preserved object for that record')
+            info = store.get(row[0])
+        mime = (info.get('mime') or '').lower()
+        if mime not in PREVIEW_MIMES:
+            raise IPCError('PREVIEW_UNSUPPORTED',
+                           'only PNG, JPEG, GIF and WebP images can be previewed')
+        if int(info['size']) > PREVIEW_MAX_BYTES:
+            raise IPCError('PREVIEW_TOO_LARGE',
+                           'that image is too large to preview in the application')
+        data = store.read_bytes(info['object_id'])
+    except ObjectError as exc:
+        raise IPCError('OBJECT_UNAVAILABLE', str(exc)) from None
+    finally:
+        store.close()
+    return {'object_id': info['object_id'], 'mime': mime, 'size': int(info['size']),
+            'data_base64': base64.b64encode(data).decode('ascii'),
+            'temporary_file': False}
+
+
 def _archive_manager(root):
     """Everything the archive manager screen needs, in one read-only call.
 
@@ -2354,6 +2403,8 @@ class IPCServer:
                 return _result(request_id, _archive_status(self.root))
             if method == 'archive_manager':
                 return _result(request_id, _archive_manager(self.root))
+            if method == 'object_preview':
+                return _result(request_id, _object_preview(self.root, params))
             if method == 'objects_audit':
                 return _result(request_id, self._start_object_audit())
             if method == 'intake_survey':

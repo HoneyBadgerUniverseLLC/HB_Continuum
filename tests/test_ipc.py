@@ -1296,3 +1296,57 @@ class CreateArchiveStorageModeTests(unittest.TestCase):
         response = self.create(path=str(self.base / 'nonsense'), storage_mode='Guess')
         self.assertEqual(response['error']['code'], 'INVALID_PARAMS')
         self.assertFalse((self.base / 'nonsense').exists())
+
+
+class ObjectPreviewTests(unittest.TestCase):
+    """Previews are served from memory: nothing decrypted touches the disk."""
+
+    PNG = (b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
+           b'\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01'
+           b'\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / 'archive'
+        archive = Archive(self.root)
+        archive.db.close()
+        from hb_engine.objects import ObjectStore
+        store = ObjectStore(self.root)
+        try:
+            self.image = store.put_bytes(self.PNG, name='photo.png', mime='image/png',
+                                         kind='media', record_id='r1')
+            self.text = store.put_bytes(b'plain text', name='note.txt',
+                                        mime='text/plain', kind='document')
+        finally:
+            store.close()
+        self.server = IPCServer(self.root, out=io.StringIO())
+
+    def preview(self, **params):
+        return self.server.handle(request('object_preview', **params))
+
+    def test_image_is_returned_in_memory(self):
+        import base64
+        response = self.preview(object_id=self.image['object_id'])
+        self.assertNotIn('error', response, response)
+        result = response['result']
+        self.assertEqual(result['mime'], 'image/png')
+        self.assertEqual(base64.b64decode(result['data_base64']), self.PNG)
+        self.assertFalse(result['temporary_file'])
+
+    def test_lookup_by_record_id(self):
+        response = self.preview(record_id='r1')
+        self.assertNotIn('error', response, response)
+        self.assertEqual(response['result']['object_id'], self.image['object_id'])
+
+    def test_non_image_is_refused(self):
+        response = self.preview(object_id=self.text['object_id'])
+        self.assertEqual(response['error']['code'], 'PREVIEW_UNSUPPORTED')
+
+    def test_unknown_record_is_not_found(self):
+        self.assertEqual(self.preview(record_id='nope')['error']['code'], 'NOT_FOUND')
+
+    def test_bad_identifier_is_rejected(self):
+        self.assertEqual(self.preview(object_id='../etc/passwd')['error']['code'],
+                         'INVALID_PARAMS')
+        self.assertEqual(self.preview()['error']['code'], 'INVALID_PARAMS')
