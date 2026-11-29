@@ -285,6 +285,29 @@ RESEARCH_V5 = (
     'ON advanced_queries(workspace, updated_at DESC)',
 )
 
+RESEARCH_V8 = (
+    # Derived research: an analysis produced by a model, kept with everything
+    # needed to judge it — the question, the model, the records consulted and
+    # the user's own corrections. It is never presented as original evidence.
+    'CREATE TABLE IF NOT EXISTS derived_research('
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'question TEXT NOT NULL, '
+    'analysis TEXT NOT NULL, '
+    "provider TEXT NOT NULL DEFAULT '', "
+    "model_name TEXT NOT NULL DEFAULT '', "
+    'generated_at TEXT NOT NULL, '
+    "scope_json TEXT NOT NULL DEFAULT '{}', "
+    "sources_json TEXT NOT NULL DEFAULT '[]', "
+    "citations_json TEXT NOT NULL DEFAULT '[]', "
+    "corrections TEXT NOT NULL DEFAULT '', "
+    'conversation_id INTEGER, '
+    'turn_id INTEGER, '
+    'workspace TEXT, '
+    'created_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS derived_research_by_date '
+    'ON derived_research(generated_at DESC)',
+)
+
 CATALOG_V1 = (
     'CREATE TABLE IF NOT EXISTS source_files('
     'file_hash TEXT PRIMARY KEY, source_type TEXT NOT NULL, source_key TEXT NOT NULL, '
@@ -422,7 +445,8 @@ MIGRATIONS = {
                 10: ARCHIVE_V10,
                 11: ARCHIVE_V11},
     'research': {1: RESEARCH_V1, 2: RESEARCH_V2, 3: RESEARCH_V3, 4: RESEARCH_V4,
-                 5: RESEARCH_V5, 6: RESEARCH_V6, 7: RESEARCH_V7},
+                 5: RESEARCH_V5, 6: RESEARCH_V6, 7: RESEARCH_V7,
+                8: RESEARCH_V8},
     'catalog': {1: CATALOG_V1, 2: CATALOG_V2, 3: CATALOG_V3, 4: CATALOG_V4,
                 5: CATALOG_V5, 6: CATALOG_V6},
 }

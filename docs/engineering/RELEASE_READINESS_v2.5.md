@@ -70,7 +70,7 @@ byte-identical content.
 | Archive-creation wizard | Implemented: the wizard explains Preserve (default) versus Reference and what each encryption option actually covers, and the chosen storage mode is written into the archive so later Preferences shows the real setting (`tests/test_ipc.py`). |
 | Unified intake | Implemented in the engine and the desktop Import view: one survey of a mixed selection (files, folders, email, mbox, Facebook export, documents, structured files) reporting source size, additional storage, supported and unsupported formats, preservation versus index coverage, then an import that reports preserved objects, indexed records, duplicates, unindexed-but-preserved entries and errors as **separate** counts (`tests/test_intake.py`, `intake_survey`/`intake_run` IPC). |
 | Unified workstation | Partial: a desktop **archive manager** screen reports location, schema versions, lock state, managed versus externally referenced storage by kind, preservation versus index coverage, object integrity and activity, with a cancellable deep re-hash (`tests/test_ipc.py`). The unified import centre is still **not implemented**. |
-| Historical-intelligence workflows beyond existing retrieval | **Not implemented.** |
+| Historical-intelligence workflows | Partial: retrieval, citation-checked answers and conversation history already existed; this adds **saved derived research** (question, provider, model, generation time, retrieval scope, records consulted, citations, user corrections kept beside the generated text) and a **deterministic chronology** of dated records with identifiers to cite. Thematic exploration, period comparison and hierarchical synthesis workflows are still **not implemented** (`tests/test_derived.py`). |
 | Packaged v2.5 desktop artefacts | **Not built.** The published v2.0.0 release has no macOS artefact at all. |
 
 Because of these gaps, **no comprehensive-archive-encryption claim is made**.
@@ -106,9 +106,9 @@ preferences remain outside the boundary.
 
 ## Recommended next actions, in order
 
-1. Historical-intelligence workflows: chronological reconstruction, hierarchical
-   synthesis, and saved derived research with model/provider/citation metadata.
-   This is the largest remaining piece of the directives.
+1. The remaining historical-intelligence workflows: thematic exploration, period
+   comparison, evolution of ideas, rediscovery of abandoned projects and
+   hierarchical synthesis over the chronology that now exists.
 3. Separate authored posts from shared material and system-generated records in
    the Facebook importer. The over-broad filename and shape heuristics are fixed
    (`facebook-classification`); the authored-versus-shared distinction is still
