@@ -106,6 +106,7 @@ the release was qualified, not what it contains.
 | Deep object re-hash as a cancellable job | `objects-audit-job` | Implemented | `tests/test_ipc.py` (`ArchiveManagerTests`), `tests/test_objects.py` |
 | Reproducible benchmarks for the managed object store (plain, sealed, duplicate, audit) | `managed-benchmarks` | Implemented | `tests/test_benchmark.py`, `docs/BENCHMARKS.md` |
 | Facebook export classification by whole-word file names plus record shape | `facebook-classification` | Implemented | `tests/test_facebook.py` (`ClassificationTests`) |
+| In-memory image preview for preserved objects (no decrypted temporary files) | `object-preview` | Implemented | `tests/test_ipc.py` (`ObjectPreviewTests`) |
 | Saved derived research with provenance (question, model, provider, scope, sources, citations, corrections) | `derived-research` | Implemented | `tests/test_derived.py` |
 | Deterministic chronological reconstruction with record identifiers | `chronology` | Implemented | `tests/test_derived.py` |
 | Archive-creation wizard records the Reference/Preserve choice in the archive | `creation-storage-mode` | Implemented | `tests/test_ipc.py` (`CreateArchiveStorageModeTests`), `OnboardingWizard.vue` |

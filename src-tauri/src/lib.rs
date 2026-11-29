@@ -1075,6 +1075,19 @@ fn objects_audit(state: State<AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn object_preview(
+    state: State<AppState>,
+    object_id: Option<String>,
+    record_id: Option<String>,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "object_preview",
+        json!({ "object_id": object_id, "record_id": record_id }),
+    )
+}
+
+#[tauri::command]
 fn intake_survey(
     state: State<AppState>,
     paths: Vec<String>,
@@ -1200,7 +1213,8 @@ pub fn run() {
             encryption_status, encryption_unlock, encryption_lock,
             encryption_keychain_status, encryption_keychain_remember,
             encryption_keychain_forget,
-            archive_status, archive_manager, objects_audit, intake_survey,
+            archive_status, archive_manager, objects_audit, object_preview,
+            intake_survey,
             intake_run, create_archive, set_archive, shutdown, preflight_check
         ])
         .build(tauri::generate_context!())
