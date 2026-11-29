@@ -1271,10 +1271,19 @@ def main(argv=None):
         if new!=confirm:
             print('change-password: the new passwords do not match',file=sys.stderr); return 1
         try:
-            result=encryption.change_password(root,old,new)
+            encryption.change_password(root,old,new)
+            # Prove the new password opens the archive before telling the user
+            # it worked; the report is read back from disk, never from the
+            # password-bearing call.
+            encryption.lock(root)
+            encryption.unlock(root,new)
+            verified=encryption.status(root)
         except encryption.EncryptionError as exc:
             print(f'change-password: {exc}',file=sys.stderr); return 1
-        print(json.dumps(result,indent=2))
+        print(json.dumps({'archive':str(root),
+                          'encrypted':verified['encrypted'],
+                          'descriptor_version':verified['descriptor_version'],
+                          'content_key_available':verified['content_key_available']},indent=2))
         return 0
     if a.cmd not in ('serve','verify-backup','restore') and encryption.is_encrypted_archive(root):
         try: encryption.unlock(root,getpass.getpass('Archive password: '))
