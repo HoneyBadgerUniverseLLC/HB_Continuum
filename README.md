@@ -198,6 +198,21 @@ Browse the whole timeline without a row cap:
 python3 dispatch.py --archive ~/HB_Continuum_Archive timeline --limit 200
 ```
 
+Survey any mix of inputs — email, an mbox, a Facebook export, documents, structured
+files — and see what would happen before anything is written:
+
+```sh
+python3 dispatch.py --archive ~/HB_Continuum_Archive intake survey ~/Mail ~/facebook-export
+python3 dispatch.py --archive ~/HB_Continuum_Archive intake run ~/Mail ~/facebook-export
+```
+
+`survey` reports files found, source size, additional storage Preserve mode would
+need, which formats can be indexed, and which are preserved without being
+searchable. `run` imports each group through its own importer and reports
+preserved objects, indexed records, duplicates, preserved-but-unindexed entries
+and errors as separate counts. See
+[docs/DOCUMENTS.md](docs/DOCUMENTS.md#survey-and-import-anything).
+
 Inspect several archives and plan a consolidation before anything is written:
 
 ```sh

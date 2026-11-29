@@ -2019,6 +2019,44 @@ class IPCServer:
 
         return self._start_job(work)
 
+    def _intake_survey(self, params):
+        """Survey a mixed selection. Read-only: it creates nothing."""
+        from . import intake as intake_module
+        paths = params.get('paths')
+        if not isinstance(paths, list) or not paths or not all(
+                isinstance(item, str) and item.strip() for item in paths):
+            raise IPCError('INVALID_PARAMS', 'paths must be a list of non-empty strings')
+        mode = params.get('mode')
+        if mode not in (None, 'Preserve', 'Reference'):
+            raise IPCError('INVALID_PARAMS', 'mode must be Preserve or Reference')
+        try:
+            return intake_module.survey(paths, self.root, mode)
+        except intake_module.IntakeError as exc:
+            raise IPCError('INTAKE_FAILED', str(exc)) from None
+
+    def _start_intake_run(self, params):
+        from . import intake as intake_module
+        paths = params.get('paths')
+        if not isinstance(paths, list) or not paths or not all(
+                isinstance(item, str) and item.strip() for item in paths):
+            raise IPCError('INVALID_PARAMS', 'paths must be a list of non-empty strings')
+        mode = params.get('mode')
+        if mode not in (None, 'Preserve', 'Reference'):
+            raise IPCError('INVALID_PARAMS', 'mode must be Preserve or Reference')
+
+        def work(job_id, cancel_event):
+            def progress(done, total, group, path, status):
+                self._write(_event('progress', job_id=job_id, done=done, total=total,
+                                   hash=path, status=status))
+
+            try:
+                return intake_module.run(paths, self.root, progress=progress,
+                                         cancel_event=cancel_event, storage_mode=mode)
+            except intake_module.IntakeError as exc:
+                raise IPCError('INTAKE_FAILED', str(exc)) from None
+
+        return self._start_job(work)
+
     def _start_object_audit(self):
         """Re-hash every managed object as a cancellable job."""
         from .objects import ObjectLocked, ObjectStore
@@ -2294,6 +2332,10 @@ class IPCServer:
                 return _result(request_id, _archive_manager(self.root))
             if method == 'objects_audit':
                 return _result(request_id, self._start_object_audit())
+            if method == 'intake_survey':
+                return _result(request_id, self._intake_survey(params))
+            if method == 'intake_run':
+                return _result(request_id, self._start_intake_run(params))
             if method == 'preflight_check':
                 return _result(request_id, _preflight_check(self.root))
             if method == 'acknowledge_boundary_notice':

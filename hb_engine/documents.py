@@ -391,6 +391,23 @@ def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=
                 if extension not in SUPPORTED:
                     counts['files_unsupported'] += 1
                     counts['warnings'].append(f'{path}: unsupported document type')
+                    # Preserve mode keeps the original even when its text cannot
+                    # be extracted. Archiving a file and indexing it are separate
+                    # promises, and a scan nobody can read yet is still evidence.
+                    if store is not None:
+                        try:
+                            preserved = store.put_path(
+                                path, name=path.name, kind='document',
+                                origin='documents', metadata={'extension': extension},
+                                cancel_event=cancel_event)
+                            if preserved['deduplicated']:
+                                counts['objects_duplicate'] += 1
+                            else:
+                                counts['objects_preserved'] += 1
+                        except Exception as exc:
+                            counts['preserve_failures'] += 1
+                            counts['warnings'].append(
+                                f'{path}: not preserved ({type(exc).__name__}: {exc})')
                     if progress is not None:
                         progress(done, total, str(path), 'unsupported')
                     continue
