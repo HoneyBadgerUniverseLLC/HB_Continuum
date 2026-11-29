@@ -198,6 +198,12 @@ Browse the whole timeline without a row cap:
 python3 dispatch.py --archive ~/HB_Continuum_Archive timeline --limit 200
 ```
 
+Rotate an encrypted archive's password without re-encrypting preserved objects:
+
+```sh
+python3 dispatch.py --archive ~/EncryptedArchive change-password
+```
+
 Check which optional capabilities a given installation actually has:
 
 ```sh

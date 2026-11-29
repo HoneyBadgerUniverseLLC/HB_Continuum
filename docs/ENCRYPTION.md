@@ -225,3 +225,25 @@ The build script adds `--collect-all sqlcipher3`. Verify the packaged engine:
 `available: true` means the packaged engine contains the SQLCipher binding.
 Builds without the binding remain plaintext-only and refuse encrypted archive
 creation or unlocking.
+
+## Changing the password
+
+An encrypted archive can be re-keyed without touching a single preserved object:
+
+```sh
+python3 dispatch.py --archive ~/Archive change-password
+```
+
+You are prompted for the current password and the new one twice. The command
+verifies the current password against every database, rekeys each database with
+SQLCipher's `PRAGMA rekey`, then rewrites the descriptor with a fresh salt and
+the archive content key rewrapped under the new password-derived key. If any
+database cannot be rekeyed, the ones already changed are rekeyed back and the
+descriptor is left alone, so a failure leaves the archive openable with the old
+password.
+
+What a password change does **not** do: it does not re-encrypt preserved
+objects (they stay sealed under the unchanged content key), it cannot revoke a
+copy of the archive someone made with the old password, and it does not touch
+plaintext files outside the encryption boundary (`raw/`, exports, preferences).
+

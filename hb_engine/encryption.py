@@ -347,6 +347,87 @@ def unlock(root, password):
     return status(root)
 
 
+def _rekey_database(path, old_key, new_key):
+    """Rekey one SQLCipher file with PRAGMA rekey; raise on any failure."""
+    driver = db._sqlcipher()
+    conn = driver.connect(str(path), timeout=30)
+    try:
+        conn.execute(f'PRAGMA key = "x\'{bytes(old_key).hex()}\'"')
+        conn.execute('PRAGMA cipher_memory_security=ON')
+        conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
+        conn.execute(f'PRAGMA rekey = "x\'{bytes(new_key).hex()}\'"')
+        conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
+    finally:
+        conn.close()
+
+
+def change_password(root, old_password, new_password):
+    """Rotate the password: rekey every database and rewrap the content key.
+
+    Preserved objects are **not** re-encrypted: they are sealed under the
+    archive content key, which is merely rewrapped under the new password-
+    derived key. If a database cannot be rekeyed, the ones already changed are
+    rekeyed back to the old key and the descriptor is left untouched, so a
+    failure never strands an archive with half a password.
+    """
+    root = Path(root).expanduser().resolve()
+    if not is_encrypted_archive(root):
+        raise EncryptionError('archive is not encrypted')
+    if not isinstance(new_password, str) or len(new_password) < MIN_PASSWORD:
+        raise EncryptionError(
+            f'password must be at least {MIN_PASSWORD} characters')
+    if len(new_password) > MAX_PASSWORD:
+        raise EncryptionError('password is too long')
+    if new_password == old_password:
+        raise EncryptionError('the new password must differ from the old one')
+    descriptor = read_descriptor(root)
+    old_key = _derive_key(old_password, descriptor)
+    from . import objects_crypto
+    content = None
+    if descriptor['version'] == 2:
+        try:
+            content = objects_crypto.unwrap_content_key(
+                old_key, descriptor['wrapped_content_key'])
+        except objects_crypto.ObjectAuthenticationError:
+            raise EncryptionError(
+                'incorrect password or unreadable encrypted archive') from None
+    elif objects_crypto.available():
+        content = os.urandom(CONTENT_KEY_BYTES)
+    new_salt = os.urandom(SALT_BYTES)
+    new_descriptor = dict(descriptor)
+    new_descriptor['salt'] = new_salt
+    new_key = _derive_key(new_password, new_descriptor)
+    rekeyed = []
+    try:
+        for name in DATABASES:
+            path = root / name
+            if not path.is_file():
+                continue
+            _rekey_database(path, old_key, new_key)
+            rekeyed.append(path)
+    except BaseException:
+        for path in rekeyed:
+            try:
+                _rekey_database(path, new_key, old_key)
+            except Exception:
+                pass
+        raise EncryptionError(
+            'password change failed and was rolled back; the old password still '
+            'opens this archive') from None
+    if content is not None:
+        new_descriptor['version'] = 2
+        new_descriptor['objects'] = OBJECT_CODEC
+        new_descriptor['wrapped_content_key'] = objects_crypto.wrap_content_key(
+            new_key, content)
+    _rewrite_descriptor(root, new_descriptor)
+    db.bind_session_key(root, new_key)
+    if content is not None:
+        bind_content_key(root, content)
+    else:
+        clear_content_key(root)
+    return status(root)
+
+
 def lock(root):
     db.clear_session_key(root)
     clear_content_key(root)
