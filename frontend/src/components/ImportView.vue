@@ -20,6 +20,80 @@ const history = ref<any[]>([]);
 const historyAvailable = ref(true);
 const { busy, progress, start, cancel } = useEngineJob();
 
+// Survey anything: one flow that says what will happen before it happens.
+const surveyPaths = ref<string[]>([]);
+const surveyMode = ref<"Preserve" | "Reference">("Preserve");
+const survey = ref<any>(null);
+const surveyResult = ref<any>(null);
+
+async function chooseSurveyFiles() {
+  try {
+    const selected = await open({ multiple: true });
+    if (!selected) return;
+    surveyPaths.value = Array.isArray(selected) ? selected : [selected];
+    survey.value = null;
+    surveyResult.value = null;
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
+async function chooseSurveyFolder() {
+  try {
+    const selected = await open({ directory: true, multiple: false });
+    if (!selected || Array.isArray(selected)) return;
+    surveyPaths.value = [selected];
+    survey.value = null;
+    surveyResult.value = null;
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
+async function runSurvey() {
+  survey.value = null;
+  surveyResult.value = null;
+  try {
+    survey.value = (await invoke("intake_survey", {
+      paths: surveyPaths.value,
+      mode: surveyMode.value,
+    })) as any;
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
+async function runIntake() {
+  surveyResult.value = null;
+  try {
+    const outcome = await start("intake_run", {
+      paths: surveyPaths.value,
+      mode: surveyMode.value,
+    });
+    if (outcome.event === "job_error") {
+      props.onError(String(outcome.message || "import failed"));
+      return;
+    }
+    surveyResult.value = outcome.result;
+    await loadHistory();
+    props.onChanged();
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
+function bytes(value: number | null | undefined) {
+  if (!value) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
+}
+
 async function loadHistory() {
   try {
     const response = (await invoke("import_history", { limit: 25 })) as {
@@ -193,6 +267,87 @@ onMounted(loadHistory);
 <template>
   <section>
     <p v-if="progress" class="meta job-progress" aria-live="polite">{{ progress }}</p>
+
+    <h2>Survey and import anything</h2>
+    <p class="meta">
+      Point this at any mix of email, an mbox file, a Facebook export, documents or structured
+      files. Continuum reports what it found, what it can index and how much space preserving it
+      would take <em>before</em> anything is written. Preserved and searchable are different
+      promises: a file can be safely archived without being readable by search.
+    </p>
+    <div class="row">
+      <button :disabled="busy" @click="chooseSurveyFiles">Choose files…</button>
+      <button :disabled="busy" @click="chooseSurveyFolder">Choose a folder…</button>
+      <label class="mode">
+        Storage mode
+        <select v-model="surveyMode" :disabled="busy">
+          <option value="Preserve">Preserve — copy originals into the archive</option>
+          <option value="Reference">Reference — keep only the path</option>
+        </select>
+      </label>
+      <button :disabled="!surveyPaths.length || busy" @click="runSurvey">Survey</button>
+      <button :disabled="!surveyPaths.length || busy" @click="runIntake">
+        {{ busy ? "Importing…" : "Import" }}
+      </button>
+      <button v-if="busy" @click="cancel">Cancel</button>
+    </div>
+    <p v-if="surveyPaths.length" class="meta">
+      {{ surveyPaths.length === 1 ? surveyPaths[0] : surveyPaths.length + " selections" }}
+    </p>
+
+    <div v-if="survey" class="survey">
+      <p class="meta">
+        {{ survey.files_discovered.toLocaleString() }} files ·
+        {{ bytes(survey.source_bytes) }} of source material ·
+        {{ survey.storage_mode }} mode
+        <span v-if="survey.encrypted"> · encrypted archive</span>
+      </p>
+      <ul class="counts">
+        <li v-for="(count, group) in survey.groups" :key="group">
+          {{ group }}: {{ count }}
+        </li>
+        <li v-if="survey.estimated_additional_bytes !== null">
+          Additional storage needed: {{ bytes(survey.estimated_additional_bytes) }}
+          <span v-if="survey.sufficient === false" class="warn">— not enough free space</span>
+        </li>
+        <li>
+          Preservation: {{ survey.preservation.would_preserve_every_discovered_file
+            ? "every discovered file would be copied into the archive"
+            : "originals stay where they are; only paths are kept" }}
+        </li>
+      </ul>
+      <p v-if="survey.index_coverage.facebook" class="meta">
+        Facebook: {{ survey.index_coverage.facebook.licensed_to_index }} entries can be indexed,
+        {{ survey.index_coverage.facebook.not_indexable }} are preserved but not indexable.
+      </p>
+      <p v-if="survey.index_coverage.documents" class="meta">
+        Documents: {{ survey.index_coverage.documents.supported_files }} indexable,
+        {{ survey.index_coverage.documents.unsupported_files }} preserved without text extraction.
+      </p>
+      <ul v-if="survey.unsupported.length" class="errors">
+        <li v-for="item in survey.unsupported" :key="item.path">
+          <span class="meta">{{ item.path }}</span> {{ item.reason }}
+        </li>
+      </ul>
+      <ul v-if="survey.problems.length" class="errors">
+        <li v-for="(problem, i) in survey.problems" :key="i">{{ problem }}</li>
+      </ul>
+    </div>
+
+    <div v-if="surveyResult">
+      <p class="meta">
+        Import finished: {{ surveyResult.totals.preserved_objects.toLocaleString() }} objects
+        preserved · {{ surveyResult.totals.indexed_records.toLocaleString() }} records indexed ·
+        {{ surveyResult.totals.duplicates.toLocaleString() }} already present ·
+        {{ surveyResult.totals.unsupported.toLocaleString() }} preserved but not indexed ·
+        {{ surveyResult.totals.errors.length }} errors
+        <span v-if="surveyResult.cancelled">· cancelled, completed work was kept</span>
+      </p>
+      <ul v-if="surveyResult.totals.errors.length" class="errors">
+        <li v-for="(error, i) in surveyResult.totals.errors" :key="i">{{ error }}</li>
+      </ul>
+    </div>
+
     <h2>Import EML</h2>
     <p class="meta">
       Original message bytes are preserved under their SHA-256 and never modified. Import is
@@ -330,6 +485,23 @@ onMounted(loadHistory);
 </template>
 
 <style scoped>
+.survey {
+  margin: 8px 0 16px;
+}
+.counts {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--hb-text-secondary);
+}
+.warn {
+  color: var(--hb-warning-text);
+}
 .row {
   display: flex;
   gap: 8px;

@@ -106,7 +106,7 @@ the release was qualified, not what it contains.
 | Deep object re-hash as a cancellable job | `objects-audit-job` | Implemented | `tests/test_ipc.py` (`ArchiveManagerTests`), `tests/test_objects.py` |
 | Reproducible benchmarks for the managed object store (plain, sealed, duplicate, audit) | `managed-benchmarks` | Implemented | `tests/test_benchmark.py`, `docs/BENCHMARKS.md` |
 | Facebook export classification by whole-word file names plus record shape | `facebook-classification` | Implemented | `tests/test_facebook.py` (`ClassificationTests`) |
-| v2.5 unified import centre | `v25-import-centre` | Not yet committed | Existing per-source import views only |
+| Unified intake: survey any mix of inputs, then import with preserved/indexed/duplicate/unsupported counts kept separate | `intake` | Implemented | `tests/test_intake.py` (`SurveyTests`, `RunTests`, `CliTests`, `IpcTests`) |
 | Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
 | Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |
 | Opt-in local embeddings blended with FTS5 via RRF | `semantic-retrieval` | Experimental (flag-gated) | Requires `embeddings_enabled`, a loopback Ollama server and stored vectors; `tests/test_embeddings.py` |

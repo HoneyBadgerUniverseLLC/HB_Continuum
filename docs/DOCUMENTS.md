@@ -84,3 +84,34 @@ preview and cancellable background import, with per-file progress.
 - The merged Timeline is limited to the first 5,000 entries; sender filters
   remain email-only.
 - Exact-byte deduplication does not merge semantically similar documents.
+
+## Survey and import anything
+
+`dispatch.py intake survey <paths…>` and `intake run <paths…>` take a mixed
+selection — files or folders — and route each file to the importer that owns it:
+
+| Group | Claimed by |
+|---|---|
+| `email` | `.eml` files, imported as messages with their own preserved copies |
+| `mbox` | `.mbox` / `.mbx` archives |
+| `facebook` | JSON inside a recognised export tree (see [FACEBOOK_IMPORT.md](FACEBOOK_IMPORT.md)) |
+| `documents` | everything else that is not obviously something else; the documents importer decides what it can index |
+| `structured` | `.ics`, `.vcf`, `.log` |
+| `unsupported` | compressed archives and JSON outside a recognised export, named with a reason |
+
+`survey` writes nothing — not even the archive directory — and reports:
+
+- files discovered and total source bytes;
+- the additional storage Preserve mode would need, measured by hashing the inputs
+  and comparing against what the archive already holds;
+- which formats can be indexed and which will be preserved without text;
+- unsupported files, each with a reason;
+- the selected storage mode and whether the archive is encrypted.
+
+`run` imports each group and reports **separate** counts: objects preserved,
+records indexed, duplicates already present, entries preserved but not indexed,
+and errors. Those numbers are deliberately not added together, because retaining
+a file and making it searchable are different promises.
+
+Preserve mode copies originals even when their text cannot be extracted; the
+file is archived and reported, not skipped.

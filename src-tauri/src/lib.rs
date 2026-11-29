@@ -1075,6 +1075,28 @@ fn objects_audit(state: State<AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn intake_survey(
+    state: State<AppState>,
+    paths: Vec<String>,
+    mode: Option<String>,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "intake_survey",
+        json!({ "paths": paths, "mode": mode }),
+    )
+}
+
+#[tauri::command]
+fn intake_run(
+    state: State<AppState>,
+    paths: Vec<String>,
+    mode: Option<String>,
+) -> Result<Value, String> {
+    call(&state, "intake_run", json!({ "paths": paths, "mode": mode }))
+}
+
+#[tauri::command]
 fn create_archive(
     state: State<AppState>,
     path: String,
@@ -1177,7 +1199,8 @@ pub fn run() {
             encryption_status, encryption_unlock, encryption_lock,
             encryption_keychain_status, encryption_keychain_remember,
             encryption_keychain_forget,
-            archive_status, archive_manager, objects_audit, create_archive, set_archive, shutdown, preflight_check
+            archive_status, archive_manager, objects_audit, intake_survey,
+            intake_run, create_archive, set_archive, shutdown, preflight_check
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
