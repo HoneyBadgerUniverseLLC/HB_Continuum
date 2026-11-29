@@ -348,11 +348,13 @@ def _verify(root):
         raw = root / 'raw' / (h + '.eml')
         try:
             if raw.is_symlink() or not raw.is_file():
-                bad.append(h)
-                continue
-            with raw.open('rb') as f:
-                if hashlib.file_digest(f, 'sha256').hexdigest() != h:
+                if not (root / 'raw' / (h + '.eml.enc')).is_file():
                     bad.append(h)
+                    continue
+            else:
+                with raw.open('rb') as f:
+                    if hashlib.file_digest(f, 'sha256').hexdigest() != h:
+                        bad.append(h)
         except OSError:
             bad.append(h)
     return {'checked': len(hashes), 'bad': bad}
@@ -369,7 +371,12 @@ def _health(root):
     conn = _ro_connect(path)
     try:
         with sync_lock(base):
-            report = diagnose(conn, base / 'raw')
+            from .rawstore import RawStore, RawStoreError
+            try:
+                store = RawStore(base)
+            except (RawStoreError, OSError):
+                store = base / 'raw'
+            report = diagnose(conn, store)
             report['catalog'] = catalog_health(base)
             return report
     except SyncBusy:
@@ -512,8 +519,12 @@ def _thread_tree(root, params):
             result = thread_module.context(conn, Path(root).expanduser(), record, window)
             result['text'] = thread_module.render_text(result['thread'])
             return result
-        result = thread_module.tree(conn, record, window,
-                                    Path(root).expanduser() / 'raw')
+        from .rawstore import RawStore, RawStoreError
+        try:
+            reader = RawStore(Path(root).expanduser()).read_if_present
+        except (RawStoreError, OSError):
+            reader = None
+        result = thread_module.tree(conn, record, window, reader)
     except ValueError as exc:
         raise IPCError('NOT_FOUND', str(exc)) from None
     finally:

@@ -52,10 +52,12 @@ def _has_reply_prefix(subject: str) -> bool:
     return bool(_PREFIXES.match(subject or ''))
 
 
-def _addresses(raw_path: Path) -> list[str]:
+def _addresses(raw_reader, digest: str) -> list[str]:
     try:
-        raw = raw_path.read_bytes()
-    except OSError:
+        raw = raw_reader(digest)
+    except Exception:
+        return []
+    if not raw:
         return []
     header = BytesHeaderParser().parsebytes(raw, headersonly=True)
     values: list[str] = []
@@ -64,7 +66,7 @@ def _addresses(raw_path: Path) -> list[str]:
     return [addr.lower() for _, addr in getaddresses(values) if addr]
 
 
-def load(db, raw_dir: Path | None = None) -> list[dict[str, Any]]:
+def load(db, raw_reader=None) -> list[dict[str, Any]]:
     rows = db.execute(
         'SELECT hash, subject, sender, date, message_id, reply_to, '
         'references_text, sort_ts FROM messages').fetchall()
@@ -74,8 +76,8 @@ def load(db, raw_dir: Path | None = None) -> list[dict[str, Any]]:
         refs = _message_ids(references)
         parent = _message_ids(reply_to)
         participants = {(sender or '').strip().lower()}
-        if raw_dir is not None:
-            participants.update(_addresses(Path(raw_dir) / f'{digest}.eml'))
+        if raw_reader is not None:
+            participants.update(_addresses(raw_reader, digest))
         participants.discard('')
         out.append({
             'hash': digest,
@@ -92,9 +94,9 @@ def load(db, raw_dir: Path | None = None) -> list[dict[str, Any]]:
     return out
 
 
-def build(db, window_days: int = 30, raw_dir: Path | None = None) -> dict:
+def build(db, window_days: int = 30, raw_reader=None) -> dict:
     """Return ``{'nodes': {...}, 'roots': [...], 'threads': [...]}``."""
-    messages = load(db, raw_dir)
+    messages = load(db, raw_reader)
     by_message_id = {m['message_id']: m for m in messages if m['message_id']}
     nodes = {}
     for message in messages:
@@ -173,10 +175,9 @@ def _apply_subject_fallback(nodes, messages, window_days):
             nodes[anchor['hash']]['children'].append(key)
 
 
-def tree(db, record_hash: str, window_days: int = 30,
-         raw_dir: Path | None = None) -> dict:
+def tree(db, record_hash: str, window_days: int = 30, raw_reader=None) -> dict:
     """Return the thread containing *record_hash*, rooted at its top message."""
-    built = build(db, window_days, raw_dir)
+    built = build(db, window_days, raw_reader)
     nodes = built['nodes']
     if record_hash not in nodes:
         raise ValueError(f'no such record: {record_hash}')
@@ -237,8 +238,9 @@ def context(db, root, record_hash: str, window_days: int = 30) -> dict:
     *window_days* on each side, so a conversation can be read against what
     else was happening with the same people at the time.
     """
-    data = tree(db, record_hash, window_days, Path(root) / 'raw')
-    nodes = build(db, window_days, Path(root) / 'raw')['nodes']
+    reader = raw_reader_for(root)
+    data = tree(db, record_hash, window_days, reader)
+    nodes = build(db, window_days, reader)['nodes']
     members = [nodes[key] for key in _flatten(data['node'])]
     participants = sorted({node['sender'].strip().lower()
                            for node in members if node['sender'].strip()})
@@ -260,6 +262,15 @@ def _flatten(node: dict) -> list[str]:
     for child in node['children']:
         keys.extend(_flatten(child))
     return keys
+
+
+def raw_reader_for(root):
+    """Message bytes reader for an archive, tolerant of a locked archive."""
+    from .rawstore import RawStore, RawStoreError
+    try:
+        return RawStore(root).read_if_present
+    except (RawStoreError, OSError):
+        return lambda _digest: None
 
 
 def _related_records(root, participants, start, end, limit: int = 200) -> list[dict]:

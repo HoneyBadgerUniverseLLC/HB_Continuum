@@ -90,7 +90,7 @@ class ThreadTests(unittest.TestCase):
         second = self.a.ingest(message('Re: Budget review', 'b@example.invalid',
                                        sender='bob@example.invalid',
                                        recipient='alice@example.invalid'))
-        built = threads.build(self.a.db, raw_dir=self.a.raw)
+        built = threads.build(self.a.db, raw_reader=self.a.raw_store.read_if_present)
         self.assertEqual(built['nodes'][second]['link_type'], 'subject_heuristic')
         self.assertEqual(built['nodes'][second]['parent'], first)
 
@@ -101,7 +101,7 @@ class ThreadTests(unittest.TestCase):
         second = self.a.ingest(message('Re: Budget review', 'b@example.invalid',
                                        sender='carol@example.invalid',
                                        recipient='dave@example.invalid'))
-        built = threads.build(self.a.db, raw_dir=self.a.raw)
+        built = threads.build(self.a.db, raw_reader=self.a.raw_store.read_if_present)
         self.assertIsNone(built['nodes'][second]['parent'])
 
     def test_header_links_win_over_subject_fallback(self):

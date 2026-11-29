@@ -40,12 +40,18 @@ It is not a security certification.
   database key with AES-256-GCM and domain-separated AAD. Changing the password
   rewraps it; preserved objects are never re-encrypted and no key is derived
   from a password directly.
-- Complete messages and their attachments are also preserved as sealed objects
-  in Preserve mode, so an encrypted archive holds a protected copy even though
-  the `raw/` compatibility copy below is plaintext.
-- **Raw EML files (`raw/`) and externally referenced documents remain plaintext.**
-  Full-disk or encrypted-container protection is recommended for those files.
-  Archive encryption is therefore **not yet comprehensive**.
+- Complete messages and their attachments are preserved as sealed objects in
+  Preserve mode.
+- **The raw message store is sealed too.** An encrypted archive writes
+  `raw/<hash>.eml.enc` (chunked AES-256-GCM, bound to the message hash) and no
+  plaintext `.eml` at all; every reader goes through `rawstore.RawStore`, which
+  refuses to return bytes until the archive is unlocked.
+- **Externally referenced material stays plaintext.** Documents imported by path
+  in Reference mode, exports written outside the archive, preferences,
+  schedules, logs and the MCP audit log remain readable with filesystem access.
+  Full-disk or encrypted-container protection is recommended for them. Archive
+  encryption is therefore **comprehensive for managed content, not for files the
+  user chose to leave outside the archive**.
 - SQLite temporary storage for encrypted connections is memory-backed, and
   SQLCipher memory security is enabled.
 - Scheduled synchronization defers instead of bypassing a locked encrypted
@@ -58,7 +64,8 @@ It is not a security certification.
 
 ### Plaintext files outside the databases
 
-Original EML files under `raw/`, external documents imported by path,
+External documents imported by path (Reference mode), files exported from the
+archive,
 preferences, schedule files, configuration, exports, reports, collection
 manifests, conversation JSON and plaintext backups remain readable by anyone
 with filesystem access. Database encryption does not protect them, and neither

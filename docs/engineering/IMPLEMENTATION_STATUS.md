@@ -96,6 +96,8 @@ the release was qualified, not what it contains.
 | Consolidated multi-archive migration | `archive-consolidation` | Not yet committed | No implementation in this tree |
 | Inactivity auto-lock for encrypted archives (IPC) | `auto-lock` | Implemented | `tests/test_ipc.py` (`AutoLockTests`) |
 | MCP server refuses encrypted archives instead of failing obscurely | `mcp-lock-refusal` | Implemented | `tests/test_mcp_server.py` |
+| Sealed raw message store for encrypted archives | `sealed-raw-store` | Implemented | `tests/test_rawstore.py` |
+| Single accessor for message bytes (plain or sealed) used by every reader | `rawstore-accessor` | Implemented | `tests/test_rawstore.py`, `tests/test_dispatch.py` |
 | v2.5 desktop archive manager and import centre | `v25-workstation` | Not yet committed | No implementation in this tree |
 | Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
 | Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |

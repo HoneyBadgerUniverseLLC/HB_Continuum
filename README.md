@@ -288,8 +288,10 @@ a per-archive content key, so tampering and truncation are detected. See
 Preserve mode is wired into document import, email ingestion (the complete
 message plus every decoded attachment, MBOX included), Facebook and other
 static export trees (every file, including media and files nothing indexes) and
-the `objects` CLI. The `raw/<hash>.eml` compatibility copy is still plaintext,
-so an encrypted archive does **not** yet protect every managed path. The
+the `objects` CLI. In an encrypted archive the raw message store is sealed as
+well: `raw/<hash>.eml.enc` instead of a plaintext `.eml`, and every reader goes
+through one accessor. Material you leave outside the archive (Reference-mode
+documents, exports, logs) is still outside the encryption boundary. The
 [v2.5 readiness report](docs/engineering/RELEASE_READINESS_v2.5.md) lists
 exactly what is and is not in place.
 

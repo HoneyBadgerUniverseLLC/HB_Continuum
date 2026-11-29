@@ -254,11 +254,16 @@ def _email_evidence(root, record_id):
         conn.close()
     if row is None:
         return None
-    raw = Path(root) / 'raw' / f'{record_id}.eml'
+    from .rawstore import RawStore, RawStoreError
+    try:
+        store = RawStore(root)
+        payload = store.read_if_present(record_id)
+    except (RawStoreError, OSError):
+        payload = None
     return {'title': row[0] or '(no subject)', 'actor': row[1] or '',
             'date': row[2] or '', 'timestamp': row[4],
             'excerpt': (row[3] or '')[:EXCERPT_CHARS],
-            'source_file': raw if raw.is_file() else None,
+            'source_bytes': payload, 'source_file': None,
             'expected_digest': record_id}
 
 
@@ -344,6 +349,7 @@ def chronology(conn, dossier_id, root=None):
         entry['timestamp'] = evidence['timestamp'] if evidence else None
         entry['excerpt'] = evidence['excerpt'] if evidence else ''
         entry['source_file'] = evidence['source_file'] if evidence else None
+        entry['source_bytes'] = evidence.get('source_bytes') if evidence else None
         entry['expected_digest'] = evidence['expected_digest'] if evidence else None
         resolved.append(entry)
     resolved.sort(key=lambda item: (item['timestamp'] is None,
@@ -456,18 +462,25 @@ def export(conn, dossier_id, root, out_dir):
         entry['exported_source'] = None
         entry['digest'] = ''
         source = entry['source_file']
-        if source is None:
+        payload = entry.get('source_bytes')
+        if source is None and payload is None:
             missing.append({'item_id': entry['id'], 'reason': 'no preserved file'})
             continue
-        digest = _sha256(source)
+        digest = hashlib.sha256(payload).hexdigest() if payload is not None else _sha256(source)
         expected = entry['expected_digest']
         if expected and digest != expected:
             missing.append({'item_id': entry['id'],
                             'reason': 'digest mismatch against the archive record'})
             continue
-        suffix = Path(source).suffix or ('.eml' if entry['source_type'] == 'email' else '')
+        if payload is not None:
+            suffix = '.eml' if entry['source_type'] == 'email' else ''
+        else:
+            suffix = Path(source).suffix or ('.eml' if entry['source_type'] == 'email' else '')
         name = f'{index + 1:04d}-{entry["source_type"]}-{digest[:16]}{suffix}'
-        shutil.copyfile(source, sources_dir / name)
+        if payload is not None:
+            (sources_dir / name).write_bytes(payload)
+        else:
+            shutil.copyfile(source, sources_dir / name)
         entry['exported_source'] = f'sources/{name}'
         entry['digest'] = digest
         written.append(f'sources/{name}')
