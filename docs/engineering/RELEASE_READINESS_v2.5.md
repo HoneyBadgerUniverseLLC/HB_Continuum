@@ -71,7 +71,7 @@ byte-identical content.
 | Unified intake | Implemented in the engine and the desktop Import view: one survey of a mixed selection (files, folders, email, mbox, Facebook export, documents, structured files) reporting source size, additional storage, supported and unsupported formats, preservation versus index coverage, then an import that reports preserved objects, indexed records, duplicates, unindexed-but-preserved entries and errors as **separate** counts (`tests/test_intake.py`, `intake_survey`/`intake_run` IPC). |
 | Unified workstation | Partial: a desktop **archive manager** screen reports location, schema versions, lock state, managed versus externally referenced storage by kind, preservation versus index coverage, object integrity and activity, with a cancellable deep re-hash (`tests/test_ipc.py`). The unified import centre is still **not implemented**. |
 | Historical-intelligence workflows | Partial: retrieval, citation-checked answers and conversation history already existed; this adds **saved derived research** (question, provider, model, generation time, retrieval scope, records consulted, citations, user corrections kept beside the generated text) and a **deterministic chronology** of dated records with identifiers to cite. Thematic exploration, period comparison and hierarchical synthesis workflows are still **not implemented** (`tests/test_derived.py`). |
-| Packaged v2.5 desktop artefacts | **Not built.** The published v2.0.0 release has no macOS artefact at all. |
+| Packaged v2.5 desktop artefacts | Linux (x86_64/arm64) and Windows x86_64 built in CI; macOS **arm64** CLI and dmg built and smoke-tested locally on macOS 27.3 (not in CI — this account cannot run macOS Actions runners). macOS **x86_64 is not built**. |
 
 Because of these gaps, **no comprehensive-archive-encryption claim is made**.
 `docs/SECURITY_MODEL.md` says plainly that external references, exports and
@@ -115,6 +115,5 @@ preferences remain outside the boundary.
    **not implemented**, so a reshared link and an original status both arrive as
    `post`.
 4. Benchmarks beyond what `docs/BENCHMARKS.md` already records (1M records,
-   multi-gigabyte payloads, network and encrypted volumes), then v2.5 packaging
-   with clean-machine qualification on macOS, Linux and Windows. Only after that
-   is a release candidate defensible.
+   multi-gigabyte payloads, network and encrypted volumes), plus a macOS
+   x86_64 build and a clean-machine qualification pass on every platform.

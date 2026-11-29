@@ -3,6 +3,23 @@
 What has actually been run, on what hardware, and what has not. Nothing here
 is inferred from a passing build on another platform.
 
+## Current status for `v2.5.0`
+
+| Platform | Engine (Python) | Desktop shell | Status |
+| --- | --- | --- | --- |
+| macOS 27.3, Apple Silicon | 794 tests pass on 3.12; PyInstaller sidecar with SQLCipher and object encryption | `.dmg` built; bundle contents verified (arm64 binaries, sidecar smoke test) | **Built and verified locally, not CI-reproducible** |
+| macOS, Intel | Not built | Not built | Unqualified |
+| Linux x86_64 / arm64 | CI test suite only | `.AppImage` + `.deb` built by CI, not launched by hand | Unqualified |
+| Windows x86_64 | CI test suite only | `.msi` + `.exe` built by CI, not launched by hand | Unqualified |
+
+The macOS Apple Silicon CLI archive and `.dmg` for v2.5.0 were built on the
+maintainer's machine (macOS 27.3, arm64). The `.dmg` was mounted and its two
+binaries confirmed as arm64; the bundled `hb-engine` sidecar reports SQLCipher,
+`cryptography`, pypdf, docx and keyring present and answers a smoke request. The
+application was **not** launched and exercised as a GUI on a clean machine, so
+this is not a full qualification, and macOS runners remain unavailable in CI on
+this account. The sections below record the v2.0.0 state verbatim.
+
 ## Current status for `v2.0.0`
 
 | Platform | Engine (Python) | Desktop shell | Status |
