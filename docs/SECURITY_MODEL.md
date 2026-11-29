@@ -40,9 +40,12 @@ It is not a security certification.
   database key with AES-256-GCM and domain-separated AAD. Changing the password
   rewraps it; preserved objects are never re-encrypted and no key is derived
   from a password directly.
-- **Raw EML files and externally referenced documents remain plaintext.** Full-disk
-  or encrypted-container protection is recommended for those files. Archive
-  encryption is therefore **not yet comprehensive**.
+- Complete messages and their attachments are also preserved as sealed objects
+  in Preserve mode, so an encrypted archive holds a protected copy even though
+  the `raw/` compatibility copy below is plaintext.
+- **Raw EML files (`raw/`) and externally referenced documents remain plaintext.**
+  Full-disk or encrypted-container protection is recommended for those files.
+  Archive encryption is therefore **not yet comprehensive**.
 - SQLite temporary storage for encrypted connections is memory-backed, and
   SQLCipher memory security is enabled.
 - Scheduled synchronization defers instead of bypassing a locked encrypted

@@ -473,3 +473,141 @@ class PreserveModeDocumentTests(unittest.TestCase):
             self.assertEqual(store.status()['associations'], 1)
         finally:
             store.close()
+
+
+def message_with_attachment(subject, attachment, filename='note.txt',
+                            message_id='m@example.invalid'):
+    from email.message import EmailMessage
+    message = EmailMessage()
+    message['Subject'] = subject
+    message['From'] = 'alice@example.invalid'
+    message['Date'] = 'Tue, 14 Mar 2023 09:15:00 +0000'
+    message['Message-ID'] = f'<{message_id}>'
+    message.set_content('Body text')
+    message.add_attachment(attachment, maintype='application', subtype='octet-stream',
+                           filename=filename)
+    return message.as_bytes()
+
+
+class EmailPreservationTests(unittest.TestCase):
+    """Preserve mode keeps complete messages and attachments as objects."""
+
+    def setUp(self):
+        from hb_engine.dispatch import Archive
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / 'archive'
+        self.archive = Archive(self.root)
+
+    def tearDown(self):
+        self.archive.db.close()
+
+    def store(self):
+        return objects.ObjectStore(self.root)
+
+    def test_complete_message_and_attachment_are_preserved(self):
+        raw = message_with_attachment('Invoice', b'attachment payload', 'invoice.pdf')
+        digest = self.archive.ingest(raw)
+        store = self.store()
+        try:
+            rows = store.db.execute(
+                'SELECT s.kind, s.original_name, b.object_id, b.size '
+                'FROM object_sources s JOIN objects b ON b.object_id=s.object_id '
+                'WHERE s.record_id=? ORDER BY s.kind', (digest,)).fetchall()
+            kinds = {row[0] for row in rows}
+            self.assertEqual(kinds, {'attachment', 'email'})
+            message_row = next(row for row in rows if row[0] == 'email')
+            self.assertEqual(message_row[1], f'{digest}.eml')
+            self.assertEqual(message_row[3], len(raw))
+            self.assertEqual(store.read_bytes(message_row[2]), raw)
+            attachment_row = next(row for row in rows if row[0] == 'attachment')
+            self.assertEqual(attachment_row[1], 'invoice.pdf')
+            self.assertEqual(store.read_bytes(attachment_row[2]), b'attachment payload')
+        finally:
+            store.close()
+
+    def test_attachment_shared_by_two_messages_is_stored_once(self):
+        payload = b'shared attachment bytes'
+        first = self.archive.ingest(message_with_attachment('One', payload, 'a.bin',
+                                                            'm1@example.invalid'))
+        second = self.archive.ingest(message_with_attachment('Two', payload, 'b.bin',
+                                                             'm2@example.invalid'))
+        store = self.store()
+        try:
+            shared = store.db.execute(
+                "SELECT count(*), count(DISTINCT object_id) FROM object_sources "
+                "WHERE kind='attachment' AND record_id IN (?,?)",
+                (first, second)).fetchone()
+            self.assertEqual(shared[0], 2)
+            self.assertEqual(shared[1], 1)
+            from hb_engine import preserve
+            listed = preserve.attachments_for(self.root, first)
+            self.assertEqual([item['filename'] for item in listed], ['a.bin'])
+            self.assertEqual(store.read_bytes(listed[0]['object_id']), payload)
+        finally:
+            store.close()
+
+    def test_reference_mode_preserves_nothing(self):
+        from hb_engine.preferences import load, save
+        prefs = load(self.root)
+        prefs['storage_mode'] = 'Reference'
+        save(self.root, prefs)
+        self.archive.ingest(message_with_attachment('Reference', b'bytes'))
+        store = self.store()
+        try:
+            self.assertEqual(store.status()['objects'], 0)
+        finally:
+            store.close()
+
+    def test_account_and_folder_provenance_are_recorded(self):
+        self.archive.ingest(message_with_attachment('Provenance', b'x'),
+                            origin=('alice@example.invalid', 'INBOX', '1234', '9'))
+        store = self.store()
+        try:
+            metadata = store.db.execute(
+                "SELECT metadata_json FROM object_sources WHERE kind='email'"
+            ).fetchone()[0]
+            recorded = json.loads(metadata)
+            self.assertEqual(recorded['account'], 'alice@example.invalid')
+            self.assertEqual(recorded['folder'], 'INBOX')
+            self.assertEqual(recorded['uid'], '9')
+        finally:
+            store.close()
+
+    def test_preservation_failure_does_not_lose_the_message(self):
+        from unittest import mock
+        with mock.patch('hb_engine.preserve.preserve_message_in_archive',
+                        side_effect=RuntimeError('store unavailable')):
+            digest = self.archive.ingest(message_with_attachment('Still here', b'x'))
+        self.assertEqual(len(digest), 64)
+        self.assertEqual(self.archive.db.execute(
+            'SELECT count(*) FROM messages').fetchone()[0], 1)
+        self.assertTrue(self.archive.preserve_warnings)
+        self.assertIn('store unavailable', self.archive.preserve_warnings[-1]['errors'][0])
+
+    def test_raw_store_and_preserved_object_are_independent_copies(self):
+        raw = message_with_attachment('Both copies', b'payload')
+        digest = self.archive.ingest(raw)
+        raw_file = self.root / 'raw' / f'{digest}.eml'
+        self.assertTrue(raw_file.is_file())
+        raw_file.unlink()
+        store = self.store()
+        try:
+            object_id = store.db.execute(
+                "SELECT object_id FROM object_sources WHERE kind='email' AND record_id=?",
+                (digest,)).fetchone()[0]
+            self.assertEqual(store.read_bytes(object_id), raw)
+        finally:
+            store.close()
+
+    def test_cli_lists_preserved_attachments(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from hb_engine import dispatch as dispatch_module
+        digest = self.archive.ingest(message_with_attachment('CLI', b'cli bytes',
+                                                             'cli.bin'))
+        fake = SimpleNamespace(root=self.root, db=self.archive.db)
+        with mock.patch.object(dispatch_module, 'Archive', lambda root: fake):
+            self.assertEqual(dispatch_module.main(
+                ['--archive', str(self.root), 'objects', 'attachments', digest]), 0)
