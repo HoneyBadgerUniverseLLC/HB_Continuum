@@ -274,17 +274,22 @@ python3 dispatch.py --archive ~/HB_Continuum_Archive objects estimate ~/takeout
 python3 dispatch.py --archive ~/HB_Continuum_Archive objects ingest ~/takeout --kind export
 python3 dispatch.py --archive ~/HB_Continuum_Archive objects status
 python3 dispatch.py --archive ~/HB_Continuum_Archive objects audit
+python3 dispatch.py --archive ~/HB_Continuum_Archive facebook import ~/facebook-export
 ```
+
+Preservation coverage and index coverage are different numbers on purpose: a
+photo or an unsupported file is preserved even though no record is created for
+it. `objects status` reports both.
 
 In an encrypted archive those objects are sealed with chunked AES-256-GCM under
 a per-archive content key, so tampering and truncation are detected. See
 [managed object storage](docs/ARCHITECTURE_OBJECT_STORE.md).
 
 Preserve mode is wired into document import, email ingestion (the complete
-message plus every decoded attachment, MBOX included) and the `objects` CLI.
-Social exports still need to be routed through it, and the `raw/<hash>.eml`
-compatibility copy is still plaintext, so an encrypted archive does **not** yet
-protect every managed path. The
+message plus every decoded attachment, MBOX included), Facebook and other
+static export trees (every file, including media and files nothing indexes) and
+the `objects` CLI. The `raw/<hash>.eml` compatibility copy is still plaintext,
+so an encrypted archive does **not** yet protect every managed path. The
 [v2.5 readiness report](docs/engineering/RELEASE_READINESS_v2.5.md) lists
 exactly what is and is not in place.
 

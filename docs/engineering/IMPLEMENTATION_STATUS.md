@@ -90,7 +90,8 @@ the release was qualified, not what it contains.
 | Chunked AES-256-GCM object encryption with per-object keys | `object-encryption` | Implemented | `tests/test_objects_crypto.py` |
 | Archive content key wrapped by the password-derived key | `content-key-wrap` | Implemented | `tests/test_objects_crypto.py` |
 | Preserve mode for complete EML messages and attachments | `preserve-email` | Implemented | `tests/test_objects.py` (`EmailPreservationTests`) |
-| Preserve mode for Facebook and other social exports | `preserve-social` | Not yet committed | No importer routes through the object store yet |
+| Preserve mode for Facebook and other static export trees | `preserve-social` | Implemented | `tests/test_objects.py` (`SocialExportPreservationTests`) |
+| Preservation versus index coverage reporting | `preserve-coverage` | Implemented | `tests/test_objects.py` |
 | Password change: SQLCipher rekey plus content-key rewrap, with rollback | `password-rotation` | Implemented | `tests/test_encryption.py` (`PasswordRotationTests`) |
 | Consolidated multi-archive migration | `archive-consolidation` | Not yet committed | No implementation in this tree |
 | Inactivity auto-lock for encrypted archives (IPC) | `auto-lock` | Implemented | `tests/test_ipc.py` (`AutoLockTests`) |

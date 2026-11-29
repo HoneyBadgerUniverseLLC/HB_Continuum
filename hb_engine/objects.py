@@ -348,6 +348,8 @@ class ObjectStore:
         self._guard_source(source_path, allow_inside=allow_inside)
         if kind not in KINDS:
             raise ObjectError(f'kind must be one of {", ".join(KINDS)}')
+        if max_bytes is None:
+            max_bytes = DEFAULT_MAX_BYTES
         try:
             size = source_path.stat().st_size
         except OSError as exc:

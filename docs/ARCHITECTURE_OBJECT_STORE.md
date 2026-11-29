@@ -162,9 +162,9 @@ is reported in the import result).
 ## Limits and what is not done yet
 
 - Preserve mode is wired into document import, email ingestion (complete
-  message plus every decoded attachment, including MBOX imports) and the
-  `objects` CLI. Facebook exports and the remaining importers still need to be
-  routed through it.
+  message plus every decoded attachment, including MBOX imports), static export
+  trees (Facebook and anything else the user points at, including media and
+  unsupported files) and the `objects` CLI.
 - `raw/<hash>.eml` is still written as a plaintext compatibility copy even in an
   encrypted archive. The preserved message object is the sealed one; the raw
   copy is not. **Archive encryption is not yet comprehensive** until `raw/` is
