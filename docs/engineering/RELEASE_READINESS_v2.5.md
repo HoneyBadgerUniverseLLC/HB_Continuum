@@ -1,0 +1,101 @@
+# v2.5 release-readiness report
+
+**Codename:** The Continuum Singularity
+**Status:** foundations in place, release **not** ready, nothing tagged or published.
+**Scope of this report:** what was actually built and verified in this change, and
+what the remaining v2.5 phases still require.
+
+This report exists because the phase directives asked for honesty about status.
+Nothing here should be read as a claim that v2.5 is complete.
+
+## What was delivered in this change
+
+### Managed object storage (Phase 1) — complete
+
+`hb_engine/objects.py` and `hb_engine/objects_crypto.py`, with catalog schema 6
+(`objects`, `object_sources`). Architecture in
+[ARCHITECTURE_OBJECT_STORE.md](../ARCHITECTURE_OBJECT_STORE.md).
+
+| Acceptance criterion | Evidence |
+| --- | --- |
+| Identical files stored once per archive | `test_identical_files_are_stored_once_and_both_associations_kept` |
+| Several records can reference one object | same test (two associations, one blob) |
+| Large files import with bounded memory | `test_large_file_streams_in_bounded_chunks` (3 MiB in 64 KiB chunks, progress monotonic) |
+| Moving the archive invalidates nothing | `test_moving_the_archive_preserves_every_reference` (archive renamed, source deleted, object still readable) |
+| Interrupted ingestion is recoverable | `test_cancelled_ingestion_leaves_nothing_behind`, `test_interrupted_write_is_recovered` |
+| Original sources never altered | `test_put_path_stores_an_exact_copy`, `test_notes_stay_out_of_the_source_records` |
+| Traversal / symlink / self-import refused | `test_symlinks_are_refused`, `test_traversal_names_are_refused`, `test_the_managed_store_cannot_preserve_itself`, `test_archive_databases_are_never_preserved_as_objects` |
+| Missing / corrupted / orphaned detected | `test_audit_reports_missing_corrupt_and_orphaned` |
+| Read-only inspection | `test_audit_and_verify_are_read_only` |
+| Disk-space estimation | `test_estimate_counts_files_bytes_and_duplicates` and friends |
+| Reference vs Preserve modes | `test_preserve_mode_copies_the_original_before_indexing`, `test_reference_mode_keeps_only_the_external_path` |
+
+### Object encryption and key separation (Phase 2, partial) — complete for objects
+
+| Requirement | Status |
+| --- | --- |
+| AES-256-GCM authenticated encryption | Implemented, chunked, 1 MiB plaintext records |
+| Chunk ordering, object identity, completion authenticated | AAD binds header + object id + record index + terminal flag; `test_reordered_records_are_rejected`, `test_object_identity_is_bound_to_the_ciphertext`, `test_dropping_the_terminal_record_is_detected` |
+| No nonce reuse | Random 8-byte prefix per object plus record index; per-object HKDF key |
+| No deterministic encryption, no cross-archive dedupe | `test_identical_plaintext_seals_differently_each_time`; dedupe is by hash *inside* the encrypted catalog |
+| Password never used as a key directly | scrypt → database key; random content key wrapped with AES-GCM; `test_create_wraps_a_content_key_and_lock_forgets_it` |
+| Fail closed on authentication failure | `test_wrong_key_fails_authentication`, `test_altered_tag_fails_authentication`, `test_tampered_wrapped_key_is_rejected` |
+| Locked archive refuses object access | `test_locked_encrypted_archive_refuses_to_open_objects` (fails before opening any database) |
+
+End-to-end drill performed locally with a real SQLCipher build: create encrypted
+archive → preserve a file → confirm the blob contains no plaintext → `verify`
+with the correct password → wrong password refused → `export` restores
+byte-identical content.
+
+### Not delivered, and therefore not claimed
+
+| Phase scope | Status |
+| --- | --- |
+| Preserve mode for EML, attachments, MBOX, Facebook and other importers | **Not implemented.** Only document import and the `objects` CLI route through the store. |
+| Raw `.eml` and externally referenced files encrypted | **Not implemented.** `raw/` is plaintext even in an encrypted archive. |
+| Password change (rekey + rewrap) | **Not implemented.** The descriptor and content key are designed for it; no command exists. |
+| Inactivity auto-lock, keyring-consented unlock | **Not implemented** (the `auto_lock_minutes` preference exists but nothing consumes it). |
+| Archive consolidation / migration utility | **Not implemented.** |
+| Unified workstation (archive manager, import centre, lock UI) | **Not implemented.** |
+| Historical-intelligence workflows beyond existing retrieval | **Not implemented.** |
+| Packaged v2.5 desktop artefacts | **Not built.** The published v2.0.0 release has no macOS artefact at all. |
+
+Because of these gaps, **no comprehensive-archive-encryption claim is made**.
+`docs/SECURITY_MODEL.md` says plainly that EML files and external references
+remain plaintext.
+
+## Verification performed
+
+- 640 Python tests pass on 3.12 with `cryptography` and `sqlcipher3` present
+  (1 skipped); previously 24 skipped without the optional bindings.
+- `mypy` clean over 47 files.
+- `scripts/check_doc_fidelity.py`: 30/30 release-note claims.
+- Local CLI drill on a real encrypted archive (above), plus plaintext
+  Reference/Preserve behaviour.
+
+## Unresolved issues and risks
+
+1. **Preserve coverage is partial.** The UI must not imply that Preserve mode
+   protects material the importers do not yet route through the store.
+2. **Encryption coverage is partial.** Databases and preserved objects are
+   encrypted; `raw/`, exports, staging and preferences are not.
+3. **No independent audit.** The crypto is standard-library-plus-`cryptography`
+   AES-GCM used conventionally, with tests for the failure modes, but it has not
+   been reviewed by anyone else.
+4. **Metadata exposure.** Blob sizes, counts and timing are visible on disk even
+   when content is sealed.
+5. **No performance benchmarks at scale.** The directives ask for measured
+   results on hundreds of thousands of records; nothing in this change provides
+   them, and no numbers are claimed.
+
+## Recommended next actions, in order
+
+1. Route EML, attachments, MBOX and Facebook imports through `ObjectStore`, and
+   encrypt `raw/` by moving it into the repository (schema-tolerant migration
+   with backfill verification).
+2. Implement password change (SQLCipher `rekey` plus content-key rewrap) and
+   inactivity auto-lock, then extend the MCP server to refuse when locked.
+3. Build the consolidation utility on the same repository, with preview,
+   verification and an explicit switch of the active archive.
+4. Only then start the workstation and intelligence work, and only after that
+   attempt a v2.5.0 release candidate with fresh platform qualification.

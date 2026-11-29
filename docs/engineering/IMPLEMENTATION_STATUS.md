@@ -82,6 +82,17 @@ the release was qualified, not what it contains.
 | Batteries-included sidecar with a capability gate | `bundled-sidecar` | Implemented | `scripts/build_engine.py --smoke` |
 | `Makefile` and idempotent `scripts/install.sh` | `dev-ergonomics` | Implemented | `scripts/install.sh --from-source` round trip |
 | Hand-qualified Linux and Windows desktop bundles | `desktop-matrix` | Not yet committed | No clean-machine run has been performed |
+| Content-addressed managed object store with dedupe, streaming and atomic publication | `managed-objects` | Implemented | `tests/test_objects.py` |
+| Reference and Preserve storage modes, Preserve by default | `storage-modes` | Implemented | `tests/test_objects.py` |
+| Read-only object integrity audit, recovery of interrupted writes and orphan detection | `object-integrity` | Implemented | `tests/test_objects.py` |
+| Safe-source guards: symlinks, traversal, self-import and size limits | `object-safety` | Implemented | `tests/test_objects.py` |
+| Preserve mode wired into document import | `preserve-documents` | Implemented | `tests/test_objects.py` |
+| Chunked AES-256-GCM object encryption with per-object keys | `object-encryption` | Implemented | `tests/test_objects_crypto.py` |
+| Archive content key wrapped by the password-derived key | `content-key-wrap` | Implemented | `tests/test_objects_crypto.py` |
+| Preserve mode for EML, attachments, MBOX and social exports | `preserve-all-sources` | Not yet committed | Only documents and the objects CLI are wired |
+| Password change (rekey plus rewrap) | `password-rotation` | Not yet committed | No implementation in this tree |
+| Consolidated multi-archive migration | `archive-consolidation` | Not yet committed | No implementation in this tree |
+| v2.5 desktop archive manager and import centre | `v25-workstation` | Not yet committed | No implementation in this tree |
 | Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
 | Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |
 | Opt-in local embeddings blended with FTS5 via RRF | `semantic-retrieval` | Experimental (flag-gated) | Requires `embeddings_enabled`, a loopback Ollama server and stored vectors; `tests/test_embeddings.py` |

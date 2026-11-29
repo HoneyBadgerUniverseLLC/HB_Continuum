@@ -253,6 +253,34 @@ select **Create archive here**, or open an existing archive. See
 [Packaging](docs/PACKAGING.md) for the complete layout, local installation
 notes and platform limitations.
 
+## Managed preservation (v2.5 foundation)
+
+An archive can treat source material in two ways:
+
+- **Reference** (previous behaviour): index the file where it lives and record
+  its path. Moving or deleting the source breaks the reference.
+- **Preserve** (default for new archives): copy the bytes into the archive
+  first, content-addressed, then index them. Retrieval no longer depends on the
+  original location, and identical files are stored once per archive.
+
+```sh
+python3 dispatch.py --archive ~/HB_Continuum_Archive objects estimate ~/takeout
+python3 dispatch.py --archive ~/HB_Continuum_Archive objects ingest ~/takeout --kind export
+python3 dispatch.py --archive ~/HB_Continuum_Archive objects status
+python3 dispatch.py --archive ~/HB_Continuum_Archive objects audit
+```
+
+In an encrypted archive those objects are sealed with chunked AES-256-GCM under
+a per-archive content key, so tampering and truncation are detected. See
+[managed object storage](docs/ARCHITECTURE_OBJECT_STORE.md).
+
+Preserve mode is wired into document import and the `objects` CLI. Emails,
+attachments, MBOX and social exports still need to be routed through it, so an
+encrypted archive does **not** yet protect every managed path — the raw `.eml`
+store remains plaintext. The
+[v2.5 readiness report](docs/engineering/RELEASE_READINESS_v2.5.md) lists
+exactly what is and is not in place.
+
 ## Data safety and limitations
 
 Original EML files are preserved as received; hashes detect changes, not

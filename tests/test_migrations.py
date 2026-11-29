@@ -144,8 +144,8 @@ class MigrationTests(unittest.TestCase):
             research.close();archive.db.close()
 
     def test_catalog_version_registry(self):
-        self.assertEqual(target_version('catalog'),5)
-        self.assertEqual(sorted(MIGRATIONS['catalog']),[1,2,3,4,5])
+        self.assertEqual(target_version('catalog'),6)
+        self.assertEqual(sorted(MIGRATIONS['catalog']),[1,2,3,4,5,6])
 
     def test_archive_version_registry(self):
         self.assertEqual(target_version('archive'),11)

@@ -2,9 +2,18 @@
 # Copyright (c) 2026 Honey Badger Universe
 """Create and unlock a new encrypted HB Continuum archive.
 
-Only the database files are encrypted in this milestone. The KDF descriptor
-contains public salt/parameters, never the password or derived key. Keys are
-held only in process memory and are overwritten on an explicit lock.
+Two secrets exist, with separate jobs:
+
+``database key``   derived from the password with scrypt and used for SQLCipher.
+``content key``    32 random bytes that encrypt preserved objects, wrapped under
+                   the database key with AES-256-GCM (domain-separated AAD).
+
+Separating them means a password change rewraps one small blob plus a SQLCipher
+rekey; preserved objects are never re-encrypted, and the same password never
+becomes the same key across archives. The descriptor holds public KDF
+parameters and the *wrapped* content key only - never the password, the
+database key or the unwrapped content key. Both keys live in process memory and
+are overwritten on an explicit lock.
 """
 import base64
 import hashlib
@@ -12,6 +21,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 from . import db
@@ -25,6 +35,8 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_MAXMEM = 64 * 1024 * 1024
 SALT_BYTES = 16
+CONTENT_KEY_BYTES = 32
+OBJECT_CODEC = 'aes-256-gcm-chunked-v1'
 
 
 class EncryptionError(ValueError):
@@ -40,10 +52,16 @@ def is_encrypted_archive(root):
 
 
 def _validate_descriptor(value):
-    if not isinstance(value, dict) or value.get('version') != 1:
+    if not isinstance(value, dict) or value.get('version') not in (1, 2):
         raise EncryptionError('unsupported encryption descriptor')
     if value.get('kdf') != 'scrypt' or value.get('cipher') != 'sqlcipher':
         raise EncryptionError('unsupported encryption descriptor')
+    wrapped = value.get('wrapped_content_key')
+    if value.get('version') == 2:
+        if not isinstance(wrapped, dict) or set(wrapped) != {'nonce', 'ciphertext'}:
+            raise EncryptionError('invalid encryption descriptor')
+        if value.get('objects') != OBJECT_CODEC:
+            raise EncryptionError('unsupported object codec')
     try:
         salt = base64.b64decode(value['salt'], validate=True)
         n = value['n']
@@ -62,8 +80,12 @@ def _validate_descriptor(value):
         raise EncryptionError('invalid scrypt parameters')
     if dklen != db.KEY_BYTES:
         raise EncryptionError('invalid derived key length')
-    return {'version': 1, 'kdf': 'scrypt', 'cipher': 'sqlcipher',
-            'salt': salt, 'n': n, 'r': r, 'p': p, 'dklen': dklen}
+    result = {'version': value['version'], 'kdf': 'scrypt', 'cipher': 'sqlcipher',
+              'salt': salt, 'n': n, 'r': r, 'p': p, 'dklen': dklen}
+    if value['version'] == 2:
+        result['wrapped_content_key'] = dict(wrapped)
+        result['objects'] = OBJECT_CODEC
+    return result
 
 
 def read_descriptor(root):
@@ -87,19 +109,27 @@ def _derive_key(password, descriptor):
         dklen=descriptor['dklen'], maxmem=SCRYPT_MAXMEM)
 
 
-def _write_descriptor(staging, descriptor):
+def _descriptor_payload(descriptor):
     payload = {
-        'version': 1, 'kdf': 'scrypt', 'cipher': 'sqlcipher',
+        'version': descriptor.get('version', 1), 'kdf': 'scrypt',
+        'cipher': 'sqlcipher',
         'salt': base64.b64encode(descriptor['salt']).decode('ascii'),
         'n': descriptor['n'], 'r': descriptor['r'], 'p': descriptor['p'],
         'dklen': descriptor['dklen'],
     }
+    if descriptor.get('wrapped_content_key') is not None:
+        payload['wrapped_content_key'] = descriptor['wrapped_content_key']
+        payload['objects'] = OBJECT_CODEC
+    return payload
+
+
+def _write_descriptor(staging, descriptor):
     path = descriptor_path(staging)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     fd = os.open(path, flags, 0o600)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(payload, handle, sort_keys=True, indent=2)
+            json.dump(_descriptor_payload(descriptor), handle, sort_keys=True, indent=2)
             handle.write('\n')
             handle.flush()
             os.fsync(handle.fileno())
@@ -111,6 +141,31 @@ def _write_descriptor(staging, descriptor):
         raise
 
 
+def _rewrite_descriptor(root, descriptor):
+    """Atomically replace an existing descriptor (used for in-place upgrades)."""
+    path = descriptor_path(root)
+    temporary = path.with_name(DESCRIPTOR_NAME + '.new')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(_descriptor_payload(descriptor), handle, sort_keys=True, indent=2)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    try:
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def _close_archive(archive, catalog, research):
     for close in (getattr(research, 'close', None),
                   getattr(catalog, 'close', None),
@@ -120,6 +175,64 @@ def _close_archive(archive, catalog, research):
                 close()
             except Exception:
                 pass
+
+
+_CONTENT_KEYS: dict[str, bytearray] = {}
+_CONTENT_LOCK = threading.Lock()
+
+
+def _resolved(root):
+    return str(Path(root).expanduser().resolve())
+
+
+def bind_content_key(root, key):
+    """Hold the content key for an unlocked archive, overwriting any previous one."""
+    if len(key) != CONTENT_KEY_BYTES:
+        raise EncryptionError('content key must be 32 bytes')
+    with _CONTENT_LOCK:
+        previous = _CONTENT_KEYS.get(_resolved(root))
+        if previous is not None:
+            for index in range(len(previous)):
+                previous[index] = 0
+        _CONTENT_KEYS[_resolved(root)] = bytearray(key)
+
+
+def clear_content_key(root):
+    with _CONTENT_LOCK:
+        value = _CONTENT_KEYS.pop(_resolved(root), None)
+        if value is not None:
+            for index in range(len(value)):
+                value[index] = 0
+
+
+def content_key(root):
+    """Return a copy of the content key for an unlocked archive, or ``None``."""
+    with _CONTENT_LOCK:
+        value = _CONTENT_KEYS.get(_resolved(root))
+        return bytes(value) if value is not None else None
+
+
+def objects_codec(root, codec_module=None):
+    """Return the codec used for preserved objects in this archive.
+
+    A plaintext archive stores objects as exact copies; an encrypted archive
+    requires the unlocked content key and raises ``ObjectLocked`` otherwise, so
+    nothing silently reads ciphertext as plaintext.
+    """
+    from . import objects as objects_module
+    return objects_module.codec_for(root, content_key(root))
+
+
+def _upgrade_descriptor(root, descriptor, key):
+    """Add a content key to a version-1 descriptor, atomically."""
+    from . import objects_crypto
+    content = os.urandom(CONTENT_KEY_BYTES)
+    upgraded = dict(descriptor)
+    upgraded['version'] = 2
+    upgraded['objects'] = OBJECT_CODEC
+    upgraded['wrapped_content_key'] = objects_crypto.wrap_content_key(key, content)
+    _rewrite_descriptor(root, upgraded)
+    return content
 
 
 def create(root, password, *, initialize=True):
@@ -148,9 +261,22 @@ def create(root, password, *, initialize=True):
     descriptor = {'salt': salt, 'n': SCRYPT_N, 'r': SCRYPT_R,
                   'p': SCRYPT_P, 'dklen': db.KEY_BYTES}
     key = _derive_key(password, descriptor)
+    from . import objects_crypto
+    # Encrypted object storage needs the optional cryptography package. Without
+    # it an encrypted archive is still created and the databases are still
+    # encrypted; it simply carries no content key, so nothing can silently fall
+    # back to storing objects in the clear.
+    content = None
+    if objects_crypto.available():
+        content = os.urandom(CONTENT_KEY_BYTES)
+        descriptor = {**descriptor, 'version': 2, 'objects': OBJECT_CODEC,
+                      'wrapped_content_key': objects_crypto.wrap_content_key(
+                          key, content)}
     archive = catalog = research = None
     try:
         db.bind_session_key(staging, key)
+        if content is not None:
+            bind_content_key(staging, content)
         if initialize:
             from .catalog import Catalog
             from .dispatch import Archive
@@ -165,15 +291,19 @@ def create(root, password, *, initialize=True):
                 conn.close()
         _write_descriptor(staging, descriptor)
         db.clear_session_key(staging)
+        clear_content_key(staging)
         if root.exists():
             root.rmdir()
         os.replace(staging, root)
     except BaseException:
         _close_archive(archive, catalog, research)
         db.clear_session_key(staging)
+        clear_content_key(staging)
         shutil.rmtree(staging, ignore_errors=True)
         raise
     db.bind_session_key(root, key)
+    if content is not None:
+        bind_content_key(root, content)
     return status(root)
 
 
@@ -197,12 +327,29 @@ def unlock(root, password):
     except Exception:
         raise EncryptionError(
             'incorrect password or unreadable encrypted archive') from None
+    from . import objects_crypto
+    if descriptor['version'] == 2:
+        try:
+            content = objects_crypto.unwrap_content_key(
+                key, descriptor['wrapped_content_key'])
+        except objects_crypto.ObjectAuthenticationError:
+            raise EncryptionError(
+                'incorrect password or unreadable encrypted archive') from None
+    elif objects_crypto.available():
+        # A version-1 archive predates managed objects. Add a content key on the
+        # first successful unlock; the database key itself is unchanged.
+        content = _upgrade_descriptor(root, descriptor, key)
+    else:
+        content = None
     db.bind_session_key(root, key)
+    if content is not None:
+        bind_content_key(root, content)
     return status(root)
 
 
 def lock(root):
     db.clear_session_key(root)
+    clear_content_key(root)
     return status(root)
 
 
@@ -217,7 +364,24 @@ def status(root):
                 'encrypted': db.is_encrypted_file(path),
                 'bytes': path.stat().st_size,
             }
+    from . import objects_crypto
+    has_content_key = content_key(root) is not None
+    descriptor_version = None
+    warning = None
+    if encrypted:
+        try:
+            descriptor_version = read_descriptor(root)['version']
+        except EncryptionError:
+            descriptor_version = None
+        if descriptor_version == 1:
+            warning = ('this archive has no wrapped content key, so preserved '
+                       'objects cannot be read or written; unlock it with a build '
+                       'that includes the optional cryptography package')
     return {'encrypted': encrypted,
             'unlocked': db.session_unlocked(root),
+            'content_key_available': has_content_key,
+            'objects': OBJECT_CODEC if has_content_key else 'copy-v1',
+            'descriptor_version': descriptor_version,
+            'warning': warning,
             'available': db.encryption_available(),
             'databases': databases}

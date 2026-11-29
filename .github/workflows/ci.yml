@@ -49,13 +49,15 @@ jobs:
           else
             brew install sqlcipher pkg-config
           fi
-      - name: Install the Python binding
+      - name: Install the Python bindings
         run: |
+          # sqlcipher3 encrypts the databases; cryptography wraps the archive
+          # content key that seals preserved objects.
           if [ "$RUNNER_OS" = "Linux" ]; then
-            python -m pip install sqlcipher3
+            python -m pip install sqlcipher3 cryptography
           else
             export PKG_CONFIG_PATH="$(brew --prefix sqlcipher)/lib/pkgconfig"
-            python -m pip install sqlcipher3
+            python -m pip install sqlcipher3 cryptography
           fi
       - name: Prove encryption is active
         run: python -c "import sqlcipher3; print('sqlcipher', sqlcipher3.sqlite_version)"

@@ -32,8 +32,17 @@ It is not a security certification.
   key. The desktop lock action is refused while background jobs are active.
 - Encrypted backups keep database files encrypted; restore does not silently
   create plaintext databases.
-- Raw EML files and external documents remain plaintext. Full-disk or
-  encrypted-container protection is recommended for those files.
+- **Preserved objects** (`objects/`) are sealed with chunked AES-256-GCM under a
+  per-archive content key: header and per-record AAD bind object id, chunk order
+  and completion, so tampering and truncation are detected. See
+  `docs/ARCHITECTURE_OBJECT_STORE.md`.
+- The content key is random per archive, wrapped under the password-derived
+  database key with AES-256-GCM and domain-separated AAD. Changing the password
+  rewraps it; preserved objects are never re-encrypted and no key is derived
+  from a password directly.
+- **Raw EML files and externally referenced documents remain plaintext.** Full-disk
+  or encrypted-container protection is recommended for those files. Archive
+  encryption is therefore **not yet comprehensive**.
 - SQLite temporary storage for encrypted connections is memory-backed, and
   SQLCipher memory security is enabled.
 - Scheduled synchronization defers instead of bypassing a locked encrypted
@@ -49,7 +58,37 @@ It is not a security certification.
 Original EML files under `raw/`, external documents imported by path,
 preferences, schedule files, configuration, exports, reports, collection
 manifests, conversation JSON and plaintext backups remain readable by anyone
-with filesystem access. Database encryption does not protect them.
+with filesystem access. Database encryption does not protect them, and neither
+does object encryption until those files are routed through the managed store.
+
+### The content key is not a per-object password
+
+Objects in one archive share a wrapped content key, and each object derives its
+own key from it. Anyone who can unwrap that key can read every preserved object
+in that archive; there is no per-object re-authentication.
+
+### Metadata outside the ciphertext
+
+Preserved blobs are named by a random id, so a filename does not reveal content.
+The size of a blob, the number of blobs and the modification times still reveal
+that *something* was preserved and roughly how large it is. The catalog
+(`catalog.sqlite3`) holds hashes, filenames and provenance, which is why it is
+itself encrypted in an encrypted archive.
+
+### Locking is cooperative
+
+Locking clears the in-memory keys and refuses new work; it cannot revoke copies
+another process already made, close a file descriptor someone else holds, or
+erase a page the operating system still has in swap. The inactivity lock is a
+convenience, not a security boundary against malware already running as the user.
+
+### What has not been audited
+
+There has been no independent security audit. The object store, its
+authentication guarantees and the content-key lifecycle are covered by the
+automated tests named in `docs/ARCHITECTURE_OBJECT_STORE.md` and
+`tests/test_objects_crypto.py`, which is evidence that the code behaves as
+described — not evidence that the design is free of flaws.
 
 ### While the archive is unlocked
 

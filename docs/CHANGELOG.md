@@ -3,6 +3,23 @@
 Notable changes per release. Historical detail lives in
 [the qualification log](engineering/QUALIFICATION_LOG.md).
 
+## Unreleased - v2.5 foundations
+
+Managed preservation groundwork. Not a release: no tag, no artefacts.
+
+- Content-addressed object store (`objects/`, catalog schema 6) with SHA-256
+  identity, streaming ingestion, per-archive physical deduplication, atomic
+  publication and durable logical associations.
+- `Reference` and `Preserve` storage modes, Preserve by default; document import
+  and `dispatch.py objects` use it.
+- Read-only integrity audit for missing, corrupted and orphaned objects, plus
+  explicit recovery of interrupted writes.
+- Chunked AES-256-GCM object encryption with per-object HKDF keys and
+  authenticated chunk order, identity and completion; archive content key
+  wrapped under the password-derived key.
+- Guard rails: symlinks, traversal, self-import, archive metadata and size
+  limits are refused before any bytes are written.
+
 ## 2.0.0
 
 Turnkey desktop releases, cross-source intelligence and external-tool access.
