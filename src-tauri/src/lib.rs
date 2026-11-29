@@ -1034,6 +1034,16 @@ fn archive_status(state: State<AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn archive_manager(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "archive_manager", json!({}))
+}
+
+#[tauri::command]
+fn objects_audit(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "objects_audit", json!({}))
+}
+
+#[tauri::command]
 fn create_archive(
     state: State<AppState>,
     path: String,
@@ -1134,7 +1144,7 @@ pub fn run() {
             export_evidence, schedule_status, schedule_profile_save,
             schedule_profile_enabled, schedule_run,
             encryption_status, encryption_unlock, encryption_lock,
-            archive_status, create_archive, set_archive, shutdown, preflight_check
+            archive_status, archive_manager, objects_audit, create_archive, set_archive, shutdown, preflight_check
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -325,14 +325,16 @@ exactly what is and is not in place.
 
 ## Data safety and limitations
 
-Original EML files are preserved as received; hashes detect changes, not
+Original messages are preserved as received; hashes detect changes, not
 authenticity or a certified chain of custody. HTML is not rendered. Failed
 imports can leave recoverable raw files, and failed exports can be partial.
 
-Database encryption protects the SQLite databases only. Raw EML files,
-external documents, preferences, exports and configuration remain outside the
-database encryption boundary. Encrypted backups keep database files encrypted,
-but raw files and configuration in a snapshot remain plaintext. See the
+An encrypted archive protects the SQLite databases, the managed object store
+and the preserved copy of every message. Material you deliberately leave
+outside it — Reference-mode documents, exports, logs, preferences and
+configuration — stays readable with filesystem access. Encrypted backups keep
+databases and sealed message copies encrypted, while unsealed configuration and
+reports inside a snapshot remain plaintext. See the
 [security model](docs/SECURITY_MODEL.md).
 
 The application cannot prove that a mailbox was fully downloaded. Verify folder

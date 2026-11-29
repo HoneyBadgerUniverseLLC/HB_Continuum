@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import OverviewView from "./components/OverviewView.vue";
+import ArchiveManagerView from "./components/ArchiveManagerView.vue";
 import SearchView from "./components/SearchView.vue";
 import AdvancedSearchView from "./components/AdvancedSearchView.vue";
 import ImportView from "./components/ImportView.vue";
@@ -34,6 +35,7 @@ interface EncryptionStatus {
 
 const tabs = [
   "Overview",
+  "Archive",
   "Intelligence",
   "Timeline",
   "Relationships",
@@ -55,6 +57,7 @@ const tabs = [
 const tab = ref<(typeof tabs)[number]>("Overview");
 const tabHelp: Record<(typeof tabs)[number], string> = {
   Overview: "Archive summary and coverage",
+  Archive: "Archive location, encryption, storage and integrity",
   Intelligence: "Ask questions and inspect cited evidence",
   Timeline: "Browse records in date order",
   Relationships: "Thread co-participation",
@@ -307,10 +310,11 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
       <div>
         <strong>What encryption covers.</strong>
         An encrypted archive protects <code>archive.sqlite3</code>,
-        <code>research.sqlite3</code> and <code>catalog.sqlite3</code>. Original
-        EML files, imported documents, preferences, exports and logs are stored
-        as ordinary files and stay readable on disk. Use FileVault, BitLocker or
-        an encrypted container for the archive folder as well.
+        <code>research.sqlite3</code> and <code>catalog.sqlite3</code>, the managed
+        object store, and the preserved copy of every message. Preferences,
+        exports, logs and any file you left in Reference mode stay outside that
+        boundary and remain readable on disk. Use FileVault, BitLocker or an
+        encrypted container for the archive folder as well.
       </div>
       <button class="secondary" @click="acknowledgeBoundary">Understood</button>
     </section>
@@ -395,6 +399,7 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
       <main class="workspace" :aria-label="tab">
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <OverviewView v-if="tab === 'Overview'" :on-error="reportError" :on-changed="refreshStats" />
+        <ArchiveManagerView v-else-if="tab === 'Archive'" :on-error="reportError" :on-changed="refreshStats" />
         <IntelligenceView v-else-if="tab === 'Intelligence'" :on-error="reportError" :on-changed="refreshStats" />
         <SearchView v-else-if="tab === 'Search'" :on-error="reportError" :on-changed="refreshStats" />
         <AdvancedSearchView v-else-if="tab === 'Advanced'" :on-error="reportError" :on-changed="refreshStats" />

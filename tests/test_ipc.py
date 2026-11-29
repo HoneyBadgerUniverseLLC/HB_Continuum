@@ -1080,3 +1080,122 @@ class AutoLockTests(unittest.TestCase):
             self.assertIn('result',server.handle(request('archive_status')))
             self.assertIn('result',server.handle(request('encryption_status')))
         encryption.lock(self.root)
+
+
+class ArchiveManagerTests(unittest.TestCase):
+    """The archive manager screen: status only, no content, never writes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.a = Archive(self.root)
+        self.h = self.a.ingest(
+            b'From: a@example.invalid\r\nSubject: Managed copy\r\n'
+            b'Date: Tue, 14 Mar 2023 09:15:00 +0000\r\n'
+            b'Message-ID: <managed@example.invalid>\r\n\r\nPreserved body')
+        self.a.db.close()
+        self.server = IPCServer(self.root, out=io.StringIO())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def manager(self):
+        response = self.server.handle(request('archive_manager'))
+        self.assertNotIn('error', response, response)
+        return response['result']
+
+    def test_manager_reports_paths_schema_and_storage(self):
+        report = self.manager()
+        self.assertEqual(report['path'], str(self.root))
+        self.assertEqual(report['name'], self.root.name)
+        self.assertGreaterEqual(report['schema']['archive'], 1)
+        self.assertGreaterEqual(report['storage']['objects'], 1)
+        self.assertGreater(report['storage']['managed_bytes'], 0)
+        self.assertEqual(report['index']['messages'], 1)
+        self.assertEqual(report['index']['message_index'], 1)
+
+    def test_manager_counts_preserved_but_unindexed_content_separately(self):
+        from hb_engine import preserve
+        coverage = preserve.coverage(self.root)
+        report = self.manager()
+        self.assertEqual(report['coverage']['versioned_associations'],
+                         coverage['indexed_associations'])
+        self.assertEqual(report['coverage']['preserved_only_associations'],
+                         coverage['preserved_only_associations'])
+
+    def test_manager_reports_missing_objects(self):
+        from hb_engine.objects import ObjectStore
+        store = ObjectStore(self.root)
+        try:
+            object_id = store.db.execute('SELECT object_id FROM objects').fetchone()[0]
+            store.path_for(object_id).unlink()
+        finally:
+            store.close()
+        report = self.manager()
+        self.assertEqual(report['integrity']['missing'], 1)
+        self.assertTrue(any('Health' in warning for warning in report['warnings']))
+
+    def test_manager_never_writes_to_the_archive(self):
+        before = {path: path.stat().st_mtime_ns
+                  for path in self.root.rglob('*') if path.is_file()}
+        self.manager()
+        after = {path: path.stat().st_mtime_ns
+                 for path in self.root.rglob('*') if path.is_file()}
+        self.assertEqual(before, after)
+
+    def test_manager_needs_an_archive(self):
+        empty = self.root / 'empty'
+        empty.mkdir()
+        server = IPCServer(empty, out=io.StringIO())
+        response = server.handle(request('archive_manager'))
+        self.assertEqual(response['error']['code'], 'ARCHIVE_NOT_AVAILABLE')
+
+    def test_manager_answers_while_the_archive_is_locked(self):
+        from hb_engine import db, encryption
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        root = self.root / 'sealed'
+        encryption.create(root, 'a long enough passphrase')
+        try:
+            archive = Archive(root)
+            try:
+                archive.ingest(b'From: s@example.invalid\r\nSubject: Sealed\r\n'
+                               b'Message-ID: <sealed@example.invalid>\r\n\r\nBody')
+            finally:
+                archive.db.close()
+        finally:
+            encryption.lock(root)
+        server = IPCServer(root, out=io.StringIO())
+        report = server.handle(request('archive_manager'))['result']
+        self.assertTrue(report['encryption']['encrypted'])
+        self.assertFalse(report['encryption']['unlocked'])
+        self.assertEqual(report['index']['messages'], 0)
+        self.assertTrue(any('locked' in warning for warning in report['warnings']))
+
+    def test_objects_audit_rehashes_every_object(self):
+        from hb_engine.objects import ObjectStore
+        store = ObjectStore(self.root)
+        try:
+            object_id = store.db.execute('SELECT object_id FROM objects').fetchone()[0]
+            stored = store.path_for(object_id)
+            data = bytearray(stored.read_bytes())
+            data[-1] ^= 0xFF
+            stored.write_bytes(bytes(data))
+        finally:
+            store.close()
+        response = self.server.handle(request('objects_audit'))
+        self.assertNotIn('error', response, response)
+        job = response['result']
+        self.assertTrue(job['job_id'])
+        text = ""
+        for _ in range(200):
+            text = self.server.out.getvalue()
+            if '"job_complete"' in text:
+                break
+            time.sleep(0.05)
+        events = [json.loads(line) for line in text.splitlines() if line.strip()]
+        complete = [event for event in events if event.get('event') == 'job_complete']
+        self.assertTrue(complete, 'the audit job did not report completion')
+        result = complete[-1]['result']
+        self.assertEqual(result['checked'], result['objects'])
+        self.assertEqual(len(result['corrupt']), 1)

@@ -11,7 +11,7 @@ It is not a security certification.
 - Email databases, full-text indexes, provenance and import history.
 - Catalog records for Facebook exports and imported documents.
 - Research workspaces, collections, journals, saved queries and conversations.
-- Original EML files under `raw/`.
+- Preserved message copies under `raw/` (sealed when the archive is encrypted).
 - External documents referenced by path.
 - Attachments and extracted document text.
 - Preferences, schedules and synchronization configuration.
@@ -85,6 +85,14 @@ that *something* was preserved and roughly how large it is. The catalog
 (`catalog.sqlite3`) holds hashes, filenames and provenance, which is why it is
 itself encrypted in an encrypted archive.
 
+### Status is readable while locked
+
+The archive manager screen answers with `archive_manager` even after the
+inactivity lock, because it reports only what an attacker with the filesystem
+already knows: the folder path, whether the archive is encrypted, how many
+managed objects exist and their total stored size. It returns zero for every
+content count while locked and never decrypts a record or an object.
+
 ### Locking is cooperative
 
 Locking clears the in-memory keys and refuses new work; it cannot revoke copies
@@ -138,7 +146,8 @@ recovery path.
 ### Backups and old copies
 
 Encrypted archive backups reuse the archive key and keep database files
-encrypted. Raw EML files, configuration and reports in a snapshot remain
+encrypted. Sealed message copies inside a snapshot stay sealed; configuration,
+preferences and reports in a snapshot are copied as they are and remain
 plaintext. Older backups, filesystem snapshots and exported `.eml` files may
 still contain plaintext data after migration. The application never deletes
 them automatically.
@@ -169,9 +178,9 @@ risk.
 
 ## macOS encrypted volume guidance
 
-For raw EML files, external documents and other non-database files, prefer an
-independently encrypted APFS volume or disk image rather than a custom
-application-level file format.
+For external documents, exports and other files you keep outside the archive,
+prefer an independently encrypted APFS volume or disk image rather than a
+custom application-level file format.
 
 Using Disk Utility:
 
