@@ -85,6 +85,17 @@ another process already made, close a file descriptor someone else holds, or
 erase a page the operating system still has in swap. The inactivity lock is a
 convenience, not a security boundary against malware already running as the user.
 
+### Locking surfaces
+
+- `dispatch.py` prompts for the password per command; nothing is cached between
+  processes.
+- The desktop IPC server honours `auto_lock_minutes`: an idle unlocked archive
+  locks itself and answers `ARCHIVE_LOCKED` until it is unlocked again.
+  `encryption_unlock`, `encryption_status`, `archive_status`, `ping` and
+  `shutdown` are never blocked, so the UI can always offer the unlock field.
+- The MCP server refuses an encrypted archive outright. It has no unlock flow
+  and never decrypts, so it cannot become a way around the lock.
+
 ### What has not been audited
 
 There has been no independent security audit. The object store, its

@@ -96,6 +96,12 @@ class ArchiveView:
         self.root = Path(root).expanduser()
         self.collections = [value for value in (collections or []) if value]
         self.dossiers = [int(value) for value in (dossiers or [])]
+        if (self.root / '.hb-encryption.json').is_file():
+            # Fail closed and say why: this server has no unlock flow, so an
+            # encrypted archive is simply out of scope rather than readable.
+            raise McpError(-32000,
+                           'this archive is encrypted; the MCP server only reads '
+                           'plaintext archives and has no unlock flow')
 
     @property
     def scoped(self) -> bool:

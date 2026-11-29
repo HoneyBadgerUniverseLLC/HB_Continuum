@@ -10,6 +10,7 @@ events and a terminal job_complete or job_error event.
 import hashlib, json, shutil, sqlite3, sys, threading, uuid
 from .db import connect as db_connect
 from .db import session_key
+from time import monotonic as _monotonic
 from pathlib import Path
 
 PROTOCOL_VERSION = 1
@@ -1450,6 +1451,7 @@ class IPCError(RuntimeError):
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
+        self.message = message
 
 class IPCServer:
     def __init__(self, root, out=None, err=None):
@@ -1458,6 +1460,35 @@ class IPCServer:
         self.err = err if err is not None else sys.stderr
         self._jobs = {}
         self._lock = threading.Lock()
+        self._last_activity = _monotonic()
+
+    def _auto_lock_seconds(self):
+        """Idle limit for an encrypted archive, or 0 when locking is disabled."""
+        from .encryption import is_encrypted_archive
+        if self._jobs and any(not job['done'] for job in self._jobs.values()):
+            return 0
+        if not is_encrypted_archive(self.root):
+            return 0
+        from .preferences import load as load_prefs
+        try:
+            minutes = int(load_prefs(self.root).get('auto_lock_minutes', 0))
+        except (OSError, TypeError, ValueError):
+            return 0
+        return max(0, minutes) * 60
+
+    def _enforce_auto_lock(self):
+        """Lock an idle encrypted archive before serving another request."""
+        limit = self._auto_lock_seconds()
+        if not limit:
+            return
+        from . import db, encryption
+        if not db.session_unlocked(self.root):
+            return
+        if _monotonic() - self._last_activity < limit:
+            return
+        encryption.lock(self.root)
+        raise IPCError('ARCHIVE_LOCKED',
+                       'the archive locked itself after inactivity; unlock to continue')
 
     def _write(self, obj):
         line = json.dumps(obj, ensure_ascii=False)
@@ -2034,6 +2065,13 @@ class IPCServer:
                           f'supported protocol_version is {PROTOCOL_VERSION}')
         request_id = request.get('request_id')
         method = request.get('method')
+        if method not in ('encryption_unlock', 'encryption_status', 'ping',
+                          'archive_status', 'shutdown'):
+            try:
+                self._enforce_auto_lock()
+            except IPCError as exc:
+                return _error(request_id, exc.code, exc.message)
+        self._last_activity = _monotonic()
         params = request.get('params', {}) if isinstance(request.get('params'), dict) else {}
         try:
             if method == 'ping':

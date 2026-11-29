@@ -228,3 +228,31 @@ class McpPayloadCapTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EncryptedArchiveRefusalTests(unittest.TestCase):
+    """The MCP server has no unlock flow, so it refuses encrypted archives."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / 'archive'
+        self.a = Archive(self.root)
+        self.a.ingest(message('Silver invoice', 'm1@example.invalid'))
+        self.audit = Path(self.tmp.name) / 'audit.log'
+
+    def tearDown(self):
+        self.a.db.close()
+
+    def test_encrypted_archive_is_refused_before_any_query(self):
+        (self.root / '.hb-encryption.json').write_text('{"version": 2}',
+                                                       encoding='utf-8')
+        with self.assertRaises(mcp_server.McpError) as caught:
+            mcp_server.McpServer(self.root, audit_path=self.audit)
+        self.assertIn('encrypted', caught.exception.message)
+
+    def test_plaintext_archive_still_serves(self):
+        server = mcp_server.McpServer(self.root, audit_path=self.audit)
+        response = server.handle(request('tools/call', name='search_archive',
+                                        arguments={'query': 'silver'}))
+        self.assertIn('result', response)
