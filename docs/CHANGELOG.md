@@ -1,3 +1,17 @@
+## v2.5.0 — The Continuum Singularity (release candidate)
+
+Managed object store with Preserve mode; chunked AES-256-GCM object encryption and
+sealed message copies; opt-in OS credential-store unlock; idle auto-lock with a
+visible countdown; multi-archive inspection, preview and consolidation into a new
+archive; archive manager screen; unified intake with separate preservation and
+index coverage; Facebook export classification by whole words and record shape;
+saved derived research with provenance and a model-free chronology; in-memory
+image previews; measured managed-store benchmarks.
+
+Known gaps are listed in `docs/releases/v2.5.0.md` and
+`docs/engineering/RELEASE_READINESS_v2.5.md`. This is a release candidate, not an
+audited release, and no macOS artefact has been produced.
+
 # Changelog
 
 Notable changes per release. Historical detail lives in
