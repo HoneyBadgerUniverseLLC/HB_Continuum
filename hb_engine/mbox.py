@@ -263,7 +263,7 @@ def export_mbox(archive, destination, hashes=None, account=None,
                 if cancel_event is not None and cancel_event.is_set():
                     result['cancelled'] = True
                     break
-                raw_path = archive.raw / f'{digest}.eml'
+                raw_path = archive.raw_store.path(digest)
                 try:
                     raw = raw_path.read_bytes()
                 except OSError as exc:

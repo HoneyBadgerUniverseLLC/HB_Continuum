@@ -165,10 +165,11 @@ is reported in the import result).
   message plus every decoded attachment, including MBOX imports), static export
   trees (Facebook and anything else the user points at, including media and
   unsupported files) and the `objects` CLI.
-- `raw/<hash>.eml` is still written as a plaintext compatibility copy even in an
-  encrypted archive. The preserved message object is the sealed one; the raw
-  copy is not. **Archive encryption is not yet comprehensive** until `raw/` is
-  retired; see `docs/SECURITY_MODEL.md`.
+- A plaintext archive keeps `raw/<hash>.eml`; an encrypted archive keeps
+  `raw/<hash>.eml.enc` sealed with the same chunked AEAD and bound to the
+  message hash, and never writes a plaintext copy. All readers go through
+  `hb_engine/rawstore.py`. See `docs/SECURITY_MODEL.md` for what remains
+  outside the boundary (externally referenced files, exports, logs).
 - Deduplication is per archive by design. There is no cross-archive index and no
   convergent encryption.
 - No garbage collection of superseded *associations*: pruning is limited to

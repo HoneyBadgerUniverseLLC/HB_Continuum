@@ -12,17 +12,36 @@ __version__ = '2.0.0'
 def valid_hash(value):
     return isinstance(value,str) and len(value)==64 and all(c in '0123456789abcdef' for c in value)
 
+def _raw_digests(raw):
+    """Message hashes present in a RawStore or in a plain `raw` directory."""
+    if hasattr(raw,'digests'):
+        return set(raw.digests())
+    directory=Path(raw)
+    return {p.stem for suffix in ('*.eml','*.eml.enc')
+            for p in directory.glob(suffix) if p.is_file()}
+
+
 def verify_raw(conn, raw):
-    """Return stored hashes whose original is missing, unsafe or altered."""
+    """Return stored hashes whose original is missing, unsafe or altered.
+
+    `raw` is either a RawStore (sealed or plain) or a directory path; the
+    directory case is kept for callers and tests that predate the store.
+    """
+    store = raw if hasattr(raw,'read') else None
     bad=[]
     for h, in conn.execute('SELECT hash FROM messages'):
         if not valid_hash(h): bad.append(h); continue
-        path=raw/(h+'.eml')
         try:
+            if store is not None:
+                if store.path(h).is_symlink(): bad.append(h); continue
+                data=store.read(h)
+                if hashlib.sha256(data).hexdigest()!=h: bad.append(h)
+                continue
+            path=raw/(h+'.eml')
             if path.is_symlink() or not path.is_file(): bad.append(h); continue
             with path.open('rb') as f:
                 if hashlib.file_digest(f,'sha256').hexdigest()!=h: bad.append(h)
-        except OSError: bad.append(h)
+        except (OSError, ValueError): bad.append(h)
     return bad
 
 def _legacy_timeline(conn, sender, limit, offset, order, after, before):
@@ -292,7 +311,7 @@ def diagnose(conn, raw):
     foreign=conn.execute('PRAGMA foreign_key_check').fetchall()
     hashes={h for h, in conn.execute('SELECT hash FROM messages')}
     indexed={h for h, in conn.execute('SELECT hash FROM search')}
-    originals={p.stem for p in raw.glob('*.eml') if p.is_file()}
+    originals=_raw_digests(raw)
     duplicate=conn.execute('SELECT count(*) FROM search').fetchone()[0]-len(indexed)
     try:
         undated=conn.execute('SELECT count(*) FROM messages WHERE sort_ts IS NULL').fetchone()[0]
@@ -311,6 +330,8 @@ class Archive:
         if self.raw.is_symlink() or (self.root / 'archive.sqlite3').is_symlink(): raise ValueError('Unsafe archive path')
         self.raw.mkdir(mode=0o700, exist_ok=True)
         self.preserve_warnings = []
+        from .rawstore import RawStore
+        self._raw_store = RawStore(self.root)
         self.db = db_connect(self.root / 'archive.sqlite3', timeout=30)
         self.db.execute('PRAGMA foreign_keys=ON')
         self.db.execute('PRAGMA busy_timeout=30000')
@@ -344,24 +365,22 @@ class Archive:
         except SyncBusy:
             if migrations.current_version(self.db)<target:
                 raise
+    @property
+    def raw_store(self):
+        """Access to the archive's own copy of each message (plain or sealed)."""
+        return self._raw_store
     def ingest(self, raw, origin=None, preserve=None):
         from .sync_lock import sync_lock
         with sync_lock(self.root):
             return self._ingest(raw,origin,preserve=preserve)
     def _ingest(self, raw, origin=None, preserve=None):
         if len(raw) > 64 * 1024 * 1024: raise ValueError('Message exceeds 64 MiB limit')
-        digest = hashlib.sha256(raw).hexdigest(); target = self.raw / (digest+'.eml')
+        digest = hashlib.sha256(raw).hexdigest()
+        store = self.raw_store
+        target = store.path(digest)
         if target.is_symlink(): raise ValueError('Unsafe raw file')
-        if not target.exists():
-            tmp=None
-            try:
-                with tempfile.NamedTemporaryFile(dir=self.raw, delete=False) as f:
-                    tmp=Path(f.name)
-                    f.write(raw); f.flush(); os.fsync(f.fileno())
-                os.replace(tmp,target)
-            finally:
-                if tmp is not None: tmp.unlink(missing_ok=True)
-        if hashlib.sha256(target.read_bytes()).hexdigest()!=digest: raise ValueError('Raw integrity mismatch')
+        store.write(raw, digest)
+        if hashlib.sha256(store.read(digest)).hexdigest()!=digest: raise ValueError('Raw integrity mismatch')
         from .mime_index import EXTRACTION_VERSION, extract, index_text
         from .timestamps import parse_timestamp
         msg,body,attachments=extract(raw)
@@ -562,7 +581,7 @@ class Archive:
                 if not valid_hash(h):
                     bad.append(h)
                 else:
-                    path=self.raw/(h+'.eml')
+                    path=self.raw_store.path(h)
                     try:
                         if path.is_symlink() or not path.is_file():
                             missing.append(h)
@@ -640,7 +659,7 @@ class Archive:
                          f"{preview['records_retained']} shared"))
             removed=0; failures=[]
             for h in unique:
-                path=self.raw/(h+'.eml')
+                path=self.raw_store.path(h)
                 try:
                     if path.is_symlink():
                         raise ValueError('Unsafe raw file')
@@ -768,9 +787,9 @@ class Archive:
             for done,(h,subject,sender,date) in enumerate(pending,1):
                 if cancel_event is not None and cancel_event.is_set(): break
                 if not valid_hash(h): raise ValueError('Invalid stored message hash')
-                source=self.raw/(h+'.eml')
+                source=self.raw_store.path(h)
                 if source.is_symlink(): raise ValueError('Unsafe raw file')
-                raw=source.read_bytes()
+                raw=self.raw_store.read(h)
                 if hashlib.sha256(raw).hexdigest()!=h: raise ValueError('Raw integrity mismatch: '+h)
                 _,body,attachments=extract(raw)
                 from .timestamps import parse_timestamp
@@ -816,7 +835,7 @@ class Archive:
         from .sync_lock import sync_lock
         recovered=[]
         with sync_lock(self.root):
-            candidates=sorted(self.raw.glob('*.eml'))
+            candidates=[self.raw_store.path(h) for h in self.raw_store.digests()]
             total=len(candidates)
             for done,path in enumerate(candidates,1):
                 if cancel_event is not None and cancel_event.is_set(): break
@@ -842,7 +861,7 @@ class Archive:
             except sqlite3.OperationalError:
                 return []
     def verify(self):
-        return verify_raw(self.db,self.raw)
+        return verify_raw(self.db,self.raw_store)
     def export(self, hashes, destination):
         """Write original message files to a user-chosen directory.
 
@@ -861,9 +880,9 @@ class Archive:
         try:
             manifest=[]
             for h in hashes:
-                source=self.raw/(h+'.eml')
+                source=self.raw_store.path(h)
                 if source.is_symlink(): raise ValueError('Unsafe raw file')
-                raw=source.read_bytes()
+                raw=self.raw_store.read(h)
                 if hashlib.sha256(raw).hexdigest()!=h: raise ValueError('Integrity mismatch')
                 with os.fdopen(os.open(dest/(h+'.eml'),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as output:
                     output.write(raw)

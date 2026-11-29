@@ -64,9 +64,15 @@ def _entries(root):
     return entries
 
 def _valid_raw_name(name):
-    stem, _, suffix = name.rpartition('.')
-    return (name.startswith('raw/') and suffix == 'eml' and len(stem) == 68
-            and all(c in '0123456789abcdef' for c in stem[4:]))
+    """`raw/<64 hex>.eml` in a plaintext archive, `.eml.enc` when encrypted."""
+    if not name.startswith('raw/'):
+        return False
+    tail = name[len('raw/'):]
+    for suffix in ('.eml.enc', '.eml'):
+        if tail.endswith(suffix):
+            stem = tail[:-len(suffix)]
+            return len(stem) == 64 and all(c in '0123456789abcdef' for c in stem)
+    return False
 
 def validate_snapshot(root, key=None):
     """Raise ValueError unless `root` is a complete, unaltered snapshot."""
@@ -112,7 +118,9 @@ def validate_snapshot(root, key=None):
                 if hashes != set(indexed) or len(set(indexed)) != len(indexed):
                     raise ValueError('Search index mismatch')
                 for h in hashes:
-                    if expected.get('raw/' + h + '.eml') != h:
+                    plain = expected.get('raw/' + h + '.eml')
+                    sealed = expected.get('raw/' + h + '.eml.enc')
+                    if plain != h and sealed is None:
                         raise ValueError('Original message missing or altered: ' + h)
             elif name == 'catalog.sqlite3':
                 tables = {t for t, in db.execute(
@@ -187,10 +195,12 @@ def backup(root, destination, *, lock=True):
             for h, in db.execute('SELECT hash FROM messages'):
                 if len(h) != 64 or any(c not in '0123456789abcdef' for c in h):
                     raise ValueError('Invalid message hash')
-                source = root / 'raw' / (h + '.eml')
-                if source.is_symlink():
-                    raise ValueError('Unsafe source message')
-                shutil.copyfile(source, stage / 'raw' / (h + '.eml'))
+                from .rawstore import RawStore
+                store = RawStore(root)
+                source = store.path(h)
+                if source.is_symlink() or not source.is_file():
+                    raise ValueError('Original message missing: ' + h)
+                shutil.copyfile(source, stage / 'raw' / source.name)
         files = {p.relative_to(stage).as_posix(): digest(p) for p in stage.rglob('*') if p.is_file()}
         (stage / MANIFEST).write_text(json.dumps({'version': 1, 'files': files}, indent=2))
         result = validate_snapshot(stage, key=key)

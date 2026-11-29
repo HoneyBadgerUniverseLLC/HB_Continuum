@@ -68,7 +68,11 @@ class EncryptedArchiveTests(unittest.TestCase):
             b'From: a@example.invalid\r\nSubject: encrypted evidence\r\n'
             b'Date: Thu, 26 Nov 2026 09:00:00 +0000\r\n\r\nsecret needle')
         raw = self.root / 'raw' / (digest + '.eml')
-        self.assertIn(b'secret needle', raw.read_bytes())
+        self.assertFalse(raw.exists(), 'no plaintext message copy may exist')
+        sealed = self.root / 'raw' / (digest + '.eml.enc')
+        self.assertTrue(sealed.is_file())
+        self.assertNotIn(b'secret needle', sealed.read_bytes())
+        self.assertIn(b'secret needle', archive.raw_store.read(digest))
         hits = search_unified(self.root, 'needle')
         self.assertEqual(hits[0]['source'], 'email')
         catalog = Catalog(self.root)
