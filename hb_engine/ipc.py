@@ -486,9 +486,50 @@ def _encryption_status(root):
     return status(root)
 
 
+def _encryption_keychain_status(root):
+    from . import keyring_unlock
+    return keyring_unlock.status(root)
+
+
+def _encryption_keychain_remember(root, params):
+    from . import keyring_unlock
+    password = params.get('password')
+    if not isinstance(password, str) or not password:
+        raise IPCError('INVALID_PARAMS', 'password must be a non-empty string')
+    try:
+        return keyring_unlock.remember(root, password,
+                                       consent=params.get('consent') is True)
+    except keyring_unlock.ConsentRequired:
+        raise IPCError('CONSENT_REQUIRED',
+                       'storing the archive password needs explicit consent') from None
+    except keyring_unlock.oskeyring.Unavailable as exc:
+        raise IPCError('KEYRING_UNAVAILABLE', str(exc)) from None
+    except ValueError as exc:
+        raise IPCError('INVALID_PARAMS', str(exc)) from None
+
+
+def _encryption_keychain_forget(root):
+    from . import keyring_unlock
+    try:
+        return keyring_unlock.forget(root)
+    except keyring_unlock.oskeyring.Unavailable as exc:
+        raise IPCError('KEYRING_UNAVAILABLE', str(exc)) from None
+
+
 def _encryption_unlock(root, params):
     from .db import EncryptionUnavailable
     from .encryption import EncryptionError, unlock
+    if params.get('use_keychain') is True:
+        from . import keyring_unlock
+        try:
+            return keyring_unlock.unlock(root)
+        except EncryptionUnavailable:
+            raise IPCError('ENCRYPTION_UNAVAILABLE',
+                           'this engine build does not include sqlcipher3') from None
+        except keyring_unlock.oskeyring.Unavailable as exc:
+            raise IPCError('KEYRING_UNAVAILABLE', str(exc)) from None
+        except EncryptionError as exc:
+            raise IPCError('UNLOCK_FAILED', str(exc)) from None
     password = params.get('password')
     if not isinstance(password, str) or not password:
         raise IPCError('INVALID_PARAMS', 'password must be a non-empty string')
@@ -2202,7 +2243,8 @@ class IPCServer:
         # Status and lock-handling calls stay available while the archive is
         # auto-locked; everything else is refused.
         if method not in ('encryption_unlock', 'encryption_status', 'ping',
-                          'archive_status', 'archive_manager', 'shutdown'):
+                          'archive_status', 'archive_manager',
+                          'encryption_keychain_status', 'shutdown'):
             try:
                 self._enforce_auto_lock()
             except IPCError as exc:
@@ -2216,6 +2258,13 @@ class IPCServer:
                 return _result(request_id, _encryption_status(self.root))
             if method == 'encryption_unlock':
                 return _result(request_id, _encryption_unlock(self.root, params))
+            if method == 'encryption_keychain_status':
+                return _result(request_id, _encryption_keychain_status(self.root))
+            if method == 'encryption_keychain_remember':
+                return _result(request_id,
+                               _encryption_keychain_remember(self.root, params))
+            if method == 'encryption_keychain_forget':
+                return _result(request_id, _encryption_keychain_forget(self.root))
             if method == 'encryption_lock':
                 if any(not job['done'] for job in self._jobs.values()):
                     raise IPCError('ARCHIVE_BUSY',

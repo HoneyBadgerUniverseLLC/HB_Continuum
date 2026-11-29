@@ -21,6 +21,8 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+from . import oskeyring
+
 TIMEOUT_SECONDS = 300
 
 PROVIDERS = {
@@ -260,32 +262,19 @@ class KeyringUnavailable(OAuthError):
     """No OS credential store is available for the refresh token."""
 
 
-_OS_BACKEND_MODULES = ('keyring.backends.macOS', 'keyring.backends.Windows',
-                       'keyring.backends.SecretService', 'keyring.backends.kwallet')
-
-
 def _keyring():
+    """The OS credential store, or a failure that explains what is missing.
+
+    OAuth tokens are stored only in an operating-system credential store; this
+    module never writes them to a file, and a plaintext keyring backend is
+    refused rather than accepted.
+    """
     try:
-        import keyring
-    except Exception:
+        return oskeyring.client()
+    except oskeyring.Unavailable as exc:
         raise KeyringUnavailable(
-            'OAuth refresh tokens are stored only in the OS credential store, and '
-            'the "keyring" package is not installed. Install it (Linux also needs '
-            'a Secret Service provider such as gnome-keyring) or keep using an '
-            'app password.') from None
-    try:
-        backend = keyring.get_keyring()
-    except Exception as exc:
-        raise KeyringUnavailable(
-            f'the credential store backend could not be selected: {exc}') from None
-    module = type(backend).__module__
-    if not module.startswith(_OS_BACKEND_MODULES):
-        raise KeyringUnavailable(
-            'the configured keyring backend is not an operating-system credential '
-            f'store ({module}.{type(backend).__name__}). Tokens are never written '
-            'to plain files: uninstall the keyrings.alt plaintext backend or '
-            'configure a system backend before using OAuth.')
-    return keyring
+            'OAuth refresh tokens are stored only in the OS credential store: '
+            + str(exc)) from None
 
 
 def _account_key(account: str) -> str:
