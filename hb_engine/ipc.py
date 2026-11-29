@@ -118,6 +118,103 @@ def _archive_status(root):
     }
 
 
+def _archive_manager(root):
+    """Everything the archive manager screen needs, in one read-only call.
+
+    Status only: no content is decrypted here and nothing is written. Object
+    integrity is a shallow check (presence and stored size), so a large archive
+    does not pay for a full re-hash just to draw this screen; the Health view
+    offers the deep audit.
+    """
+    from . import migrations, preserve
+    from .encryption import status as encryption_status
+    from .objects import ObjectStore
+
+    path = Path(root).expanduser()
+    if not (path / 'archive.sqlite3').is_file():
+        raise IPCError('ARCHIVE_NOT_AVAILABLE', 'The selected archive has no archive.sqlite3')
+    encryption = encryption_status(root)
+    report = {
+        'path': str(path),
+        'name': path.name,
+        'schema': {},
+        'encryption': encryption,
+        'storage': {'managed_bytes': 0, 'objects': 0, 'associations': 0,
+                    'by_kind': [], 'referenced_files': 0, 'referenced_bytes': 0},
+        'coverage': {'versioned_associations': 0, 'preserved_only_associations': 0},
+        'index': {'messages': 0, 'message_index': 0, 'records': 0, 'record_index': 0},
+        'integrity': {'missing': 0, 'corrupt': 0, 'orphaned': 0, 'staging': 0},
+        'activity': {'last_import': None, 'last_sync': None, 'last_message': None},
+        'snapshots': [],
+        'warnings': [],
+    }
+    if encryption['encrypted'] and not encryption['unlocked']:
+        report['warnings'].append('archive is locked; open it to see content coverage')
+        return report
+    for name, database in (('archive', 'archive.sqlite3'), ('catalog', 'catalog.sqlite3'),
+                           ('research', 'research.sqlite3')):
+        if not (path / database).is_file():
+            report['schema'][name] = None
+            continue
+        conn = _ro_connect(str(path / database))
+        try:
+            report['schema'][name] = migrations.current_version(conn)
+            if name == 'archive':
+                report['index']['messages'] = conn.execute(
+                    'SELECT count(*) FROM messages').fetchone()[0]
+                report['index']['message_index'] = conn.execute(
+                    'SELECT count(*) FROM search').fetchone()[0]
+                report['activity']['last_message'] = conn.execute(
+                    'SELECT max(date) FROM messages').fetchone()[0]
+                try:
+                    report['activity']['last_import'] = conn.execute(
+                        'SELECT max(finished_at) FROM import_runs').fetchone()[0]
+                    report['activity']['last_sync'] = conn.execute(
+                        'SELECT max(finished_at) FROM sync_checkpoints').fetchone()[0]
+                except sqlite3.OperationalError:
+                    pass
+            elif name == 'catalog':
+                report['index']['records'] = conn.execute(
+                    'SELECT count(*) FROM records').fetchone()[0]
+                report['index']['record_index'] = conn.execute(
+                    'SELECT count(*) FROM record_search').fetchone()[0]
+                report['storage']['referenced_files'] = conn.execute(
+                    'SELECT count(*) FROM source_files').fetchone()[0]
+                report['storage']['referenced_bytes'] = conn.execute(
+                    'SELECT COALESCE(sum(size),0) FROM source_files').fetchone()[0]
+        finally:
+            conn.close()
+    store = ObjectStore(path)
+    try:
+        status = store.status()
+        audit = store.audit(deep=False)
+    finally:
+        store.close()
+    report['storage']['objects'] = status['objects']
+    report['storage']['managed_bytes'] = status['stored_bytes']
+    report['storage']['associations'] = status['associations']
+    report['storage']['by_kind'] = status['by_kind']
+    report['integrity'] = {'missing': len(audit['missing']),
+                           'corrupt': len(audit['corrupt']),
+                           'orphaned': len(audit['orphaned']),
+                           'staging': len(audit['staging'])}
+    coverage = preserve.coverage(path)
+    report['coverage'] = {
+        'versioned_associations': coverage['indexed_associations'],
+        'preserved_only_associations': coverage['preserved_only_associations'],
+    }
+    if report['integrity']['missing'] or report['integrity']['corrupt']:
+        report['warnings'].append(
+            'managed objects are missing or damaged; run the Health check')
+    try:
+        report['snapshots'] = sorted(
+            (child.name for child in path.glob('archive.v*.backup.sqlite3')),
+            reverse=True)[:5]
+    except OSError:
+        pass
+    return report
+
+
 def _create_archive(root, password=None):
     """Create a new plaintext archive directory after an explicit UI request."""
     from .catalog import Catalog
@@ -1865,6 +1962,32 @@ class IPCServer:
 
         return self._start_job(work)
 
+    def _start_object_audit(self):
+        """Re-hash every managed object as a cancellable job."""
+        from .objects import ObjectLocked, ObjectStore
+
+        def work(job_id, cancel_event):
+            try:
+                store = ObjectStore(self.root)
+            except ObjectLocked:
+                raise IPCError('ARCHIVE_LOCKED',
+                               'unlock the archive before checking its objects') from None
+            try:
+                def progress(done, total, object_id):
+                    self._write(_event('progress', job_id=job_id, done=done, total=total,
+                                       hash=object_id, status='verified'))
+                report = store.audit(deep=True, progress=progress,
+                                     cancel_event=cancel_event)
+            finally:
+                store.close()
+            return {'action': 'objects_audit', 'checked': report['checked'],
+                    'objects': report['objects'],
+                    'missing': report['missing'], 'corrupt': report['corrupt'],
+                    'orphaned': report['orphaned'], 'staging': report['staging'],
+                    'cancelled': cancel_event.is_set()}
+
+        return self._start_job(work)
+
     def _start_backup_action(self, action, params):
         from . import backup as backup_engine
         field = 'destination' if action == 'backup' else 'snapshot'
@@ -2076,8 +2199,10 @@ class IPCServer:
                           f'supported protocol_version is {PROTOCOL_VERSION}')
         request_id = request.get('request_id')
         method = request.get('method')
+        # Status and lock-handling calls stay available while the archive is
+        # auto-locked; everything else is refused.
         if method not in ('encryption_unlock', 'encryption_status', 'ping',
-                          'archive_status', 'shutdown'):
+                          'archive_status', 'archive_manager', 'shutdown'):
             try:
                 self._enforce_auto_lock()
             except IPCError as exc:
@@ -2098,6 +2223,10 @@ class IPCServer:
                 return _result(request_id, _encryption_lock(self.root))
             if method == 'archive_status':
                 return _result(request_id, _archive_status(self.root))
+            if method == 'archive_manager':
+                return _result(request_id, _archive_manager(self.root))
+            if method == 'objects_audit':
+                return _result(request_id, self._start_object_audit())
             if method == 'preflight_check':
                 return _result(request_id, _preflight_check(self.root))
             if method == 'acknowledge_boundary_notice':

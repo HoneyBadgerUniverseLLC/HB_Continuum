@@ -546,14 +546,27 @@ class ObjectStore:
                 'expected_size': info['size'], 'measured_size': measured['size'],
                 'stored_size': path.stat().st_size}
 
-    def audit(self, deep=True):
-        """Detect missing, corrupted and orphaned objects. Read-only."""
+    def audit(self, deep=True, progress=None, cancel_event=None):
+        """Detect missing, corrupted and orphaned objects. Read-only.
+
+        ``progress(done, total, object_id)`` lets a caller with a user interface
+        report a deep check that can take minutes on a large archive;
+        ``cancel_event`` stops after the object in hand and reports what was
+        checked.
+        """
         rows = self.db.execute(
             'SELECT object_id,content_hash,size,stored_size FROM objects').fetchall()
         known = {row[0] for row in rows}
         missing = []
         corrupt = []
+        checked = 0
+        total = len(rows)
         for object_id, content_hash, size, stored_size in rows:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            checked += 1
+            if progress is not None:
+                progress(checked, total, object_id)
             path = self.path_for(object_id)
             if not path.is_file():
                 missing.append({'object_id': object_id})
@@ -572,8 +585,8 @@ class ObjectStore:
                 orphaned.append({'path': str(path), 'size': path.stat().st_size})
         staged = [{'path': str(path), 'size': path.stat().st_size}
                   for path in sorted(self.staging.iterdir()) if path.is_file()]
-        return {'objects': len(rows), 'missing': missing, 'corrupt': corrupt,
-                'orphaned': orphaned, 'staging': staged,
+        return {'objects': len(rows), 'checked': checked, 'missing': missing,
+                'corrupt': corrupt, 'orphaned': orphaned, 'staging': staged,
                 'associations': self.db.execute(
                     'SELECT count(*) FROM object_sources').fetchone()[0]}
 
