@@ -54,7 +54,7 @@ byte-identical content.
 | Preserve mode for EML, attachments and MBOX | Implemented: `Archive.ingest` preserves the complete message and every decoded attachment; MBOX import goes through the same path (`EmailPreservationTests`). |
 | Preserve mode for Facebook and other social exports | **Not implemented.** |
 | Raw `.eml` and externally referenced files encrypted | **Partially.** Preserved message/attachment objects are sealed; the `raw/<hash>.eml` compatibility copy is still plaintext. |
-| Password change (rekey + rewrap) | **Not implemented.** The descriptor and content key are designed for it; no command exists. |
+| Password change (rekey + rewrap) | Implemented: `dispatch.py change-password` rekeys every SQLCipher database and rewraps the content key; a failure rekeys back to the old key and leaves the descriptor untouched (`PasswordRotationTests`). Preserved objects are never re-encrypted. |
 | Inactivity auto-lock, keyring-consented unlock | **Not implemented** (the `auto_lock_minutes` preference exists but nothing consumes it). |
 | Archive consolidation / migration utility | **Not implemented.** |
 | Unified workstation (archive manager, import centre, lock UI) | **Not implemented.** |

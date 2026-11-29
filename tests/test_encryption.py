@@ -252,3 +252,99 @@ class EncryptedArchiveTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PasswordRotationTests(unittest.TestCase):
+    """Password changes rekey the databases and rewrap the content key."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        from pathlib import Path
+        self.root = Path(self.tmp.name) / 'archive'
+        self.old = 'first long passphrase'
+        self.new = 'second long passphrase'
+
+    def _sqlcipher(self):
+        from hb_engine import db
+        return db.encryption_available()
+
+    def _create(self):
+        if not self._sqlcipher():
+            self.skipTest('sqlcipher3 is not installed')
+        from hb_engine import encryption
+        encryption.create(self.root, self.old)
+        encryption.lock(self.root)
+
+    def test_rotation_swaps_the_password_and_keeps_the_content_key(self):
+        self._create()
+        from hb_engine import encryption
+        encryption.unlock(self.root, self.old)
+        try:
+            before = encryption.content_key(self.root)
+        finally:
+            encryption.lock(self.root)
+        encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+        status = encryption.change_password(self.root, self.old, self.new)
+        try:
+            self.assertTrue(status['encrypted'])
+            self.assertTrue(status['content_key_available'])
+            self.assertEqual(encryption.content_key(self.root), before)
+        finally:
+            encryption.lock(self.root)
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.old)
+        encryption.unlock(self.root, self.new)
+        try:
+            self.assertEqual(encryption.content_key(self.root), before)
+        finally:
+            encryption.lock(self.root)
+
+    def test_preserved_objects_survive_a_password_change(self):
+        self._create()
+        import os
+        from hb_engine import encryption, objects
+        encryption.unlock(self.root, self.old)
+        try:
+            store = objects.ObjectStore(self.root)
+            try:
+                payload = b'sealed before the rotation'
+                result = store.put_bytes(payload, name='note.txt', kind='document')
+                object_id = result['object_id']
+            finally:
+                store.close()
+            encryption.lock(self.root)
+            encryption.change_password(self.root, self.old, self.new)
+            encryption.lock(self.root)
+            encryption.unlock(self.root, self.new)
+            store = objects.ObjectStore(self.root)
+            try:
+                self.assertEqual(store.read_bytes(object_id), payload)
+            finally:
+                store.close()
+        finally:
+            encryption.lock(self.root)
+
+    def test_wrong_old_password_changes_nothing(self):
+        self._create()
+        from hb_engine import encryption
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.change_password(self.root, 'not the password', self.new)
+        encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+
+    def test_short_new_password_is_refused(self):
+        self._create()
+        from hb_engine import encryption
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.change_password(self.root, self.old, 'short')
+        encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+
+    def test_reusing_the_same_password_is_refused(self):
+        self._create()
+        from hb_engine import encryption
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.change_password(self.root, self.old, self.old)

@@ -215,6 +215,7 @@ def codec_for(root, content_key=None):
     an encrypted archive that is locked raises :class:`ObjectLocked` instead of
     silently reading ciphertext as if it were plaintext.
     """
+    from .encryption import content_key as archive_content_key
     from .encryption import is_encrypted_archive
     if not is_encrypted_archive(root):
         return CopyCodec()
@@ -222,6 +223,8 @@ def codec_for(root, content_key=None):
         raise ObjectLocked(
             'managed object encryption needs the optional cryptography package; '
             'install it or use a plaintext archive')
+    if content_key is None:
+        content_key = archive_content_key(root)
     if content_key is None:
         raise ObjectLocked('the archive must be unlocked to read preserved content')
     return SealedCodec(content_key)
