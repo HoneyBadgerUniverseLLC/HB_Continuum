@@ -220,8 +220,8 @@ def codec_for(root, content_key=None):
         return CopyCodec()
     if not objects_crypto.available():
         raise ObjectLocked(
-            'authenticated object encryption requires the optional cryptography '
-            'package')
+            'managed object encryption needs the optional cryptography package; '
+            'install it or use a plaintext archive')
     if content_key is None:
         raise ObjectLocked('the archive must be unlocked to read preserved content')
     return SealedCodec(content_key)

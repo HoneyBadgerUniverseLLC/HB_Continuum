@@ -261,3 +261,57 @@ class ArchiveContentKeyTests(unittest.TestCase):
         descriptor_file.write_text(json.dumps(payload))
         with self.assertRaises(encryption.EncryptionError):
             encryption.unlock(self.path, self.password)
+
+
+@unittest.skipUnless(objects_crypto.available(), 'cryptography is not installed')
+class GracefulDegradationTests(unittest.TestCase):
+    """Without cryptography an encrypted archive still works, minus objects."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'archive'
+        self.password = 'another long passphrase'
+
+    def _sqlcipher(self):
+        from hb_engine import db
+        return db.encryption_available()
+
+    def test_create_without_cryptography_writes_a_version_one_descriptor(self):
+        if not self._sqlcipher():
+            self.skipTest('sqlcipher3 is not installed')
+        from unittest import mock
+        from hb_engine import encryption, objects
+        with mock.patch.object(objects_crypto, 'available', return_value=False):
+            encryption.create(self.path, self.password)
+        try:
+            descriptor = encryption.read_descriptor(self.path)
+            self.assertEqual(descriptor['version'], 1)
+            self.assertNotIn('wrapped_content_key', descriptor)
+            status = encryption.status(self.path)
+            self.assertTrue(status['encrypted'])
+            self.assertFalse(status['content_key_available'])
+            self.assertEqual(status['descriptor_version'], 1)
+            self.assertIn('content key', status['warning'])
+            with self.assertRaises(objects.ObjectLocked):
+                objects.ObjectStore(self.path)
+        finally:
+            encryption.lock(self.path)
+
+    def test_unlock_upgrades_a_version_one_descriptor_when_possible(self):
+        if not self._sqlcipher():
+            self.skipTest('sqlcipher3 is not installed')
+        from unittest import mock
+        from hb_engine import encryption
+        with mock.patch.object(objects_crypto, 'available', return_value=False):
+            encryption.create(self.path, self.password)
+            encryption.lock(self.path)
+        encryption.unlock(self.path, self.password)
+        try:
+            descriptor = encryption.read_descriptor(self.path)
+            self.assertEqual(descriptor['version'], 2)
+            self.assertIsNotNone(encryption.content_key(self.path))
+        finally:
+            encryption.lock(self.path)

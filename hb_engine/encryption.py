@@ -262,13 +262,21 @@ def create(root, password, *, initialize=True):
                   'p': SCRYPT_P, 'dklen': db.KEY_BYTES}
     key = _derive_key(password, descriptor)
     from . import objects_crypto
-    content = os.urandom(CONTENT_KEY_BYTES)
-    descriptor = {**descriptor, 'version': 2, 'objects': OBJECT_CODEC,
-                  'wrapped_content_key': objects_crypto.wrap_content_key(key, content)}
+    # Encrypted object storage needs the optional cryptography package. Without
+    # it an encrypted archive is still created and the databases are still
+    # encrypted; it simply carries no content key, so nothing can silently fall
+    # back to storing objects in the clear.
+    content = None
+    if objects_crypto.available():
+        content = os.urandom(CONTENT_KEY_BYTES)
+        descriptor = {**descriptor, 'version': 2, 'objects': OBJECT_CODEC,
+                      'wrapped_content_key': objects_crypto.wrap_content_key(
+                          key, content)}
     archive = catalog = research = None
     try:
         db.bind_session_key(staging, key)
-        bind_content_key(staging, content)
+        if content is not None:
+            bind_content_key(staging, content)
         if initialize:
             from .catalog import Catalog
             from .dispatch import Archive
@@ -294,7 +302,8 @@ def create(root, password, *, initialize=True):
         shutil.rmtree(staging, ignore_errors=True)
         raise
     db.bind_session_key(root, key)
-    bind_content_key(root, content)
+    if content is not None:
+        bind_content_key(root, content)
     return status(root)
 
 
@@ -326,12 +335,15 @@ def unlock(root, password):
         except objects_crypto.ObjectAuthenticationError:
             raise EncryptionError(
                 'incorrect password or unreadable encrypted archive') from None
-    else:
+    elif objects_crypto.available():
         # A version-1 archive predates managed objects. Add a content key on the
         # first successful unlock; the database key itself is unchanged.
         content = _upgrade_descriptor(root, descriptor, key)
+    else:
+        content = None
     db.bind_session_key(root, key)
-    bind_content_key(root, content)
+    if content is not None:
+        bind_content_key(root, content)
     return status(root)
 
 
@@ -352,9 +364,24 @@ def status(root):
                 'encrypted': db.is_encrypted_file(path),
                 'bytes': path.stat().st_size,
             }
+    from . import objects_crypto
+    has_content_key = content_key(root) is not None
+    descriptor_version = None
+    warning = None
+    if encrypted:
+        try:
+            descriptor_version = read_descriptor(root)['version']
+        except EncryptionError:
+            descriptor_version = None
+        if descriptor_version == 1:
+            warning = ('this archive has no wrapped content key, so preserved '
+                       'objects cannot be read or written; unlock it with a build '
+                       'that includes the optional cryptography package')
     return {'encrypted': encrypted,
             'unlocked': db.session_unlocked(root),
-            'content_key_available': content_key(root) is not None,
-            'objects': OBJECT_CODEC if encrypted else 'copy-v1',
+            'content_key_available': has_content_key,
+            'objects': OBJECT_CODEC if has_content_key else 'copy-v1',
+            'descriptor_version': descriptor_version,
+            'warning': warning,
             'available': db.encryption_available(),
             'databases': databases}
