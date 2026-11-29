@@ -40,6 +40,11 @@ Safety rules:
 | `timeline.reverse_page_ms` | Newest-first first page |
 | `dashboard_ms` | Summary, year buckets and storage footprint |
 | `max_rss_mib` | Peak resident memory of the whole process |
+| `managed.put_plaintext` | Streamed `ObjectStore.put_path` throughput for the synthetic payload |
+| `managed.put_sealed` | The same through chunked AES-256-GCM into an encrypted archive |
+| `managed.read_plaintext` / `read_sealed` | Streaming read of every preserved object |
+| `managed.duplicate_put_ms` | Re-preserving an identical file (expect one physical copy) |
+| `managed.audit` | Deep re-hash of every object |
 
 Synthetic messages carry RFC 2822 dates spread across years, 250 synthetic
 senders and a fixed vocabulary. Records are deterministic for a given
@@ -61,7 +66,49 @@ Recorded 2026-11-27 on the development machine:
 These are single runs on one machine and one filesystem. Treat them as a
 regression baseline, not a specification.
 
+## Managed object store
+
+The v2.5 managed store has its own measurements, because streamed ingestion and
+authenticated encryption have completely different cost shapes from database
+writes:
+
+```sh
+python3 scripts/benchmark.py --sizes 1000 --managed 512 --managed-chunk-mib 8
+```
+
+The harness writes `MIB` of deterministic payload in `MIB`-sized files, then
+measures a plaintext store and, when `sqlcipher3` and `cryptography` are
+installed, a sealed one. It also times re-preserving an identical file and a
+deep audit.
+
+Recorded 2026-11-29 on the same development machine as the table above
+(macOS 27.3, Apple ARM64, 18 CPUs, Python 3.12, local SSD):
+
+| managed object store | 512 MiB payload in 8 MiB files |
+|---|---|
+| write, plaintext | 1547 MiB/s (0.331 s) |
+| write, sealed (AES-256-GCM, 1 MiB chunks) | 1297 MiB/s (0.395 s) |
+| read, sealed | 1693 MiB/s (0.302 s) |
+| read, plaintext | 26042 MiB/s (0.02 s) — cache-warm, see below |
+| duplicate file | 4.8 ms, physically stored once |
+| deep audit (re-hash every object) | 0.185 s over 512 MiB, 0 objects damaged |
+
 ## Observations
+
+- Sealed writes cost about 16% more than plaintext writes at this size, and
+  sealed reads about 1693 MiB/s: the chunked AEAD is not the bottleneck, the
+  filesystem is. Encryption does not require a smaller archive workflow.
+- The plaintext read figure is not a disk number. It is served from the page
+  cache seconds after writing, and 512 MiB is small enough that this dominates.
+  Cold-cache reads should be assumed to be storage-bound; nothing in this file
+  claims otherwise.
+- Duplicate detection reads and hashes the file before deciding anything, so its
+  cost scales with **file size**, not with how full the store already is. A 4.8 ms
+  figure for an 8 MiB file is the hashing cost, not a shortcut.
+- A deep audit re-hashes every object: 0.185 s for 512 MiB here, which is the
+  honest cost of proving integrity and the reason the archive manager screen only
+  does a presence-and-size check by default.
+
 
 - Full-text search is effectively sub-millisecond at both sizes because FTS5
   answers from its index.
@@ -77,6 +124,9 @@ regression baseline, not a specification.
   so throughput depends heavily on the filesystem. It is not a CPU bound.
 - 1,000,000-record runs have not been performed; do not claim support for that
   size without measuring it.
+- The managed-store figures cover one 512 MiB payload on one filesystem.
+  Multi-gigabyte payloads, network volumes and encrypted APFS volumes have not
+  been measured.
 
 ## Recording a new baseline
 

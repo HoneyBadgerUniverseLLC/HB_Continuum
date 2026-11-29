@@ -44,5 +44,31 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn('| messages |',table)
         self.assertIn('| 10 |',table)
 
+class ManagedBenchmarkTests(unittest.TestCase):
+    """The managed object store has its own harness, kept runnable and contained."""
+
+    def test_managed_store_is_measured_and_deduplicates(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            result = benchmark.run_managed(2, 1, tmp)
+            self.assertEqual(result['payload_mib'], 2.0)
+            self.assertEqual(result['put_plaintext']['objects'], 2)
+            self.assertGreater(result['put_plaintext']['mib_per_second'], 0)
+            self.assertGreater(result['read_plaintext']['mib_per_second'], 0)
+            self.assertTrue(result['duplicate_deduplicated'])
+            self.assertEqual(result['audit']['problems'], 0)
+            self.assertEqual(result['audit']['checked'], 2)
+
+    def test_managed_payload_does_not_survive_the_run(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            benchmark.run_managed(1, 1, tmp)
+            self.assertEqual([path for path in Path(tmp).rglob('payload-*')], [])
+
+    def test_managed_table_names_every_measurement(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            table = benchmark.render_managed(benchmark.run_managed(1, 1, tmp))
+        for label in ('write, plaintext', 'write, sealed', 'duplicate file',
+                      'deep audit'):
+            self.assertIn(label, table)
+
 if __name__=='__main__':
     unittest.main()
