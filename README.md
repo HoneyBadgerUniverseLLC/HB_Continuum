@@ -274,10 +274,11 @@ In an encrypted archive those objects are sealed with chunked AES-256-GCM under
 a per-archive content key, so tampering and truncation are detected. See
 [managed object storage](docs/ARCHITECTURE_OBJECT_STORE.md).
 
-Preserve mode is wired into document import and the `objects` CLI. Emails,
-attachments, MBOX and social exports still need to be routed through it, so an
-encrypted archive does **not** yet protect every managed path — the raw `.eml`
-store remains plaintext. The
+Preserve mode is wired into document import, email ingestion (the complete
+message plus every decoded attachment, MBOX included) and the `objects` CLI.
+Social exports still need to be routed through it, and the `raw/<hash>.eml`
+compatibility copy is still plaintext, so an encrypted archive does **not** yet
+protect every managed path. The
 [v2.5 readiness report](docs/engineering/RELEASE_READINESS_v2.5.md) lists
 exactly what is and is not in place.
 

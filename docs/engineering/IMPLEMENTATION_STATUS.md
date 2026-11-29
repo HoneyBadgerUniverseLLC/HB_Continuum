@@ -89,7 +89,8 @@ the release was qualified, not what it contains.
 | Preserve mode wired into document import | `preserve-documents` | Implemented | `tests/test_objects.py` |
 | Chunked AES-256-GCM object encryption with per-object keys | `object-encryption` | Implemented | `tests/test_objects_crypto.py` |
 | Archive content key wrapped by the password-derived key | `content-key-wrap` | Implemented | `tests/test_objects_crypto.py` |
-| Preserve mode for EML, attachments, MBOX and social exports | `preserve-all-sources` | Not yet committed | Only documents and the objects CLI are wired |
+| Preserve mode for complete EML messages and attachments | `preserve-email` | Implemented | `tests/test_objects.py` (`EmailPreservationTests`) |
+| Preserve mode for Facebook and other social exports | `preserve-social` | Not yet committed | No importer routes through the object store yet |
 | Password change (rekey plus rewrap) | `password-rotation` | Not yet committed | No implementation in this tree |
 | Consolidated multi-archive migration | `archive-consolidation` | Not yet committed | No implementation in this tree |
 | v2.5 desktop archive manager and import centre | `v25-workstation` | Not yet committed | No implementation in this tree |

@@ -51,8 +51,9 @@ byte-identical content.
 
 | Phase scope | Status |
 | --- | --- |
-| Preserve mode for EML, attachments, MBOX, Facebook and other importers | **Not implemented.** Only document import and the `objects` CLI route through the store. |
-| Raw `.eml` and externally referenced files encrypted | **Not implemented.** `raw/` is plaintext even in an encrypted archive. |
+| Preserve mode for EML, attachments and MBOX | Implemented: `Archive.ingest` preserves the complete message and every decoded attachment; MBOX import goes through the same path (`EmailPreservationTests`). |
+| Preserve mode for Facebook and other social exports | **Not implemented.** |
+| Raw `.eml` and externally referenced files encrypted | **Partially.** Preserved message/attachment objects are sealed; the `raw/<hash>.eml` compatibility copy is still plaintext. |
 | Password change (rekey + rewrap) | **Not implemented.** The descriptor and content key are designed for it; no command exists. |
 | Inactivity auto-lock, keyring-consented unlock | **Not implemented** (the `auto_lock_minutes` preference exists but nothing consumes it). |
 | Archive consolidation / migration utility | **Not implemented.** |

@@ -161,13 +161,14 @@ is reported in the import result).
 
 ## Limits and what is not done yet
 
-- Preserve mode is wired into document import and the `objects` CLI. Email,
-  attachments, MBOX, Facebook exports and the remaining importers still need to
-  be routed through it; until they are, "Preserve" applies only to what actually
-  goes through the store.
-- Raw `.eml` files under `raw/` are still plaintext even in an encrypted
-  archive. **Archive encryption is not yet comprehensive**; see
-  `docs/SECURITY_MODEL.md`.
+- Preserve mode is wired into document import, email ingestion (complete
+  message plus every decoded attachment, including MBOX imports) and the
+  `objects` CLI. Facebook exports and the remaining importers still need to be
+  routed through it.
+- `raw/<hash>.eml` is still written as a plaintext compatibility copy even in an
+  encrypted archive. The preserved message object is the sealed one; the raw
+  copy is not. **Archive encryption is not yet comprehensive** until `raw/` is
+  retired; see `docs/SECURITY_MODEL.md`.
 - Deduplication is per archive by design. There is no cross-archive index and no
   convergent encryption.
 - No garbage collection of superseded *associations*: pruning is limited to
