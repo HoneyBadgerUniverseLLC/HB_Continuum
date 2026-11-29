@@ -1101,11 +1101,12 @@ fn create_archive(
     state: State<AppState>,
     path: String,
     password: Option<String>,
+    storage_mode: Option<String>,
 ) -> Result<Value, String> {
     call(
         &state,
         "create_archive",
-        json!({ "path": path, "password": password }),
+        json!({ "path": path, "password": password, "storage_mode": storage_mode }),
     )
 }
 

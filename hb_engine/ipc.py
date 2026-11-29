@@ -222,8 +222,32 @@ def _archive_manager(root):
     return report
 
 
-def _create_archive(root, password=None):
-    """Create a new plaintext archive directory after an explicit UI request."""
+def _create_archive(root, password=None, storage_mode=None):
+    """Create a new archive directory after an explicit UI request.
+
+    ``storage_mode`` records the user's Reference-versus-Preserve choice at
+    creation time, so what the wizard promised is what the archive actually does
+    and later Preferences screens show the real setting rather than a default.
+    """
+    if storage_mode not in (None, 'Preserve', 'Reference'):
+        raise IPCError('INVALID_PARAMS', 'storage_mode must be Preserve or Reference')
+    result = _create_archive_directory(root, password)
+    if storage_mode is not None:
+        try:
+            from .preferences import load as load_prefs
+            from .preferences import save as save_prefs
+            preferences = load_prefs(result['path'])
+            preferences['storage_mode'] = storage_mode
+            save_prefs(result['path'], preferences)
+        except (OSError, ValueError, TypeError) as exc:
+            raise IPCError('ARCHIVE_CREATE_FAILED',
+                           f'the archive was created but its storage mode could not be '
+                           f'recorded: {exc}') from None
+        result['storage_mode'] = storage_mode
+    return result
+
+
+def _create_archive_directory(root, password=None):
     from .catalog import Catalog
     from .dispatch import Archive
     from .migrations import MigrationError
@@ -2356,7 +2380,12 @@ class IPCServer:
                         not isinstance(password, str) or not password):
                     raise IPCError('INVALID_PARAMS',
                                    'password must be a non-empty string when supplied')
-                return _result(request_id, _create_archive(path, password))
+                storage_mode = params.get('storage_mode')
+                if storage_mode not in (None, 'Preserve', 'Reference'):
+                    raise IPCError('INVALID_PARAMS',
+                                   'storage_mode must be Preserve or Reference')
+                return _result(request_id,
+                               _create_archive(path, password, storage_mode))
             if method == 'stats':
                 return _result(request_id, {'archive': _archive_stats(self.root),
                                             'catalog': self._catalog_stats()})

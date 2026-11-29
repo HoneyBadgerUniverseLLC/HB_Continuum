@@ -67,6 +67,7 @@ byte-identical content.
 | Keyring-consented unlock, desktop lock UI | Implemented: opt-in OS credential-store unlock (`keychain remember|forget|status`, consent required in the API and the UI), opaque account names, plaintext keyring backends refused, remembered password updated on rotation, plus the desktop lock/unlock panel (`tests/test_keyring_unlock.py`). The desktop shows the idle-lock countdown in its status bar, and status polls are passive so polling cannot hold an idle archive open. |
 | Archive consolidation: inspection and preview | Implemented: read-only inspection of every source (schema versions, encryption, counts, missing copies, verification) and a plan with cross-source dedupe accounting, name collisions, space estimate and overlap refusal (`tests/test_consolidate.py`). |
 | Archive consolidation: execution into a new archive | Implemented: writes a new archive from several sources, re-ingests preserved message copies, re-seals objects under the destination key, copies research material with an explicit id map, keeps same-named dossiers apart, rebuilds both indexes, resumes after interruption, and refuses to switch the active archive (`tests/test_consolidate.py`). |
+| Archive-creation wizard | Implemented: the wizard explains Preserve (default) versus Reference and what each encryption option actually covers, and the chosen storage mode is written into the archive so later Preferences shows the real setting (`tests/test_ipc.py`). |
 | Unified intake | Implemented in the engine and the desktop Import view: one survey of a mixed selection (files, folders, email, mbox, Facebook export, documents, structured files) reporting source size, additional storage, supported and unsupported formats, preservation versus index coverage, then an import that reports preserved objects, indexed records, duplicates, unindexed-but-preserved entries and errors as **separate** counts (`tests/test_intake.py`, `intake_survey`/`intake_run` IPC). |
 | Unified workstation | Partial: a desktop **archive manager** screen reports location, schema versions, lock state, managed versus externally referenced storage by kind, preservation versus index coverage, object integrity and activity, with a cancellable deep re-hash (`tests/test_ipc.py`). The unified import centre is still **not implemented**. |
 | Historical-intelligence workflows beyond existing retrieval | **Not implemented.** |
@@ -108,8 +109,6 @@ preferences remain outside the boundary.
 1. Historical-intelligence workflows: chronological reconstruction, hierarchical
    synthesis, and saved derived research with model/provider/citation metadata.
    This is the largest remaining piece of the directives.
-2. The archive-creation wizard that explains Reference versus Preserve, storage
-   estimates and encryption boundaries before a folder is created.
 3. Separate authored posts from shared material and system-generated records in
    the Facebook importer. The over-broad filename and shape heuristics are fixed
    (`facebook-classification`); the authored-versus-shared distinction is still

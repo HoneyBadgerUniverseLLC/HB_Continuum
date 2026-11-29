@@ -106,6 +106,7 @@ the release was qualified, not what it contains.
 | Deep object re-hash as a cancellable job | `objects-audit-job` | Implemented | `tests/test_ipc.py` (`ArchiveManagerTests`), `tests/test_objects.py` |
 | Reproducible benchmarks for the managed object store (plain, sealed, duplicate, audit) | `managed-benchmarks` | Implemented | `tests/test_benchmark.py`, `docs/BENCHMARKS.md` |
 | Facebook export classification by whole-word file names plus record shape | `facebook-classification` | Implemented | `tests/test_facebook.py` (`ClassificationTests`) |
+| Archive-creation wizard records the Reference/Preserve choice in the archive | `creation-storage-mode` | Implemented | `tests/test_ipc.py` (`CreateArchiveStorageModeTests`), `OnboardingWizard.vue` |
 | Unified intake: survey any mix of inputs, then import with preserved/indexed/duplicate/unsupported counts kept separate | `intake` | Implemented | `tests/test_intake.py` (`SurveyTests`, `RunTests`, `CliTests`, `IpcTests`) |
 | Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
 | Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |
