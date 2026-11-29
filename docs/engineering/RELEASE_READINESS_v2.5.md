@@ -89,9 +89,11 @@ preferences remain outside the boundary.
    been reviewed by anyone else.
 4. **Metadata exposure.** Blob sizes, counts and timing are visible on disk even
    when content is sealed.
-5. **No performance benchmarks at scale.** The directives ask for measured
-   results on hundreds of thousands of records; nothing in this change provides
-   them, and no numbers are claimed.
+5. **Benchmarks cover two shapes, not the whole product.** `docs/BENCHMARKS.md`
+   records measured ingest, search and timeline figures at 10k and 100k
+   messages, and measured managed-store figures at 512 MiB plaintext and sealed.
+   1,000,000-record runs, multi-gigabyte payloads, network volumes and encrypted
+   APFS volumes have **not** been measured, and no numbers are claimed for them.
 
 ## Recommended next actions, in order
 

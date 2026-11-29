@@ -136,6 +136,119 @@ def run_size(count, base=None, seed=20261127, health=False, cleanup=False):
     result['max_rss_mib'] = max_rss_mib()
     return result
 
+def _payload(directory, total_bytes, chunk_bytes, seed=20261127):
+    """Deterministic incompressible-ish files totalling `total_bytes`."""
+    rng = random.Random(seed)
+    directory.mkdir(parents=True, exist_ok=True)
+    written = 0
+    index = 0
+    while written < total_bytes:
+        size = min(chunk_bytes, total_bytes - written)
+        path = directory / f'payload-{index:04d}.bin'
+        path.write_bytes(rng.randbytes(size))
+        written += size
+        index += 1
+    return directory, written
+
+
+def run_managed(total_mib=64, chunk_mib=4, base=None, seed=20261127, cleanup=False):
+    """Measure the managed object store: plain, sealed and re-read."""
+    from hb_engine import db as db_module
+    from hb_engine import encryption, objects_crypto
+    from hb_engine.objects import ObjectStore
+
+    mib = 1024 * 1024
+    total = total_mib * mib
+    chunk = chunk_mib * mib
+    root = Path(tempfile.mkdtemp(prefix='hb-bench-managed-', dir=str(base) if base else None))
+    source = root.parent / (root.name + '-source')
+    result = {'total_mib': total_mib, 'chunk_mib': chunk_mib,
+              'encryption_available': db_module.encryption_available()}
+    try:
+        source, written = _payload(source, total, chunk, seed)
+        result['payload_mib'] = round(written / mib, 1)
+
+        plain = root / 'plain'
+        plain.mkdir(mode=0o700, parents=True)
+        store = ObjectStore(plain)
+        try:
+            started = time.perf_counter()
+            for path in sorted(source.iterdir()):
+                store.put_path(path, kind='document', origin='benchmark')
+            elapsed = time.perf_counter() - started
+            result['put_plaintext'] = {
+                'seconds': round(elapsed, 3),
+                'mib_per_second': round(total / mib / elapsed, 1) if elapsed else None,
+                'objects': store.status()['objects'],
+                'stored_mib': round(store.status()['stored_bytes'] / mib, 1),
+            }
+            started = time.perf_counter()
+            read = 0
+            for path in sorted(source.iterdir()):
+                object_id = store.db.execute(
+                    'SELECT object_id FROM object_sources WHERE original_name=?',
+                    (path.name,)).fetchone()[0]
+                with store.open(object_id) as handle:
+                    for data in iter(lambda: handle.read(mib), b''):
+                        read += len(data)
+            elapsed = time.perf_counter() - started
+            result['read_plaintext'] = {
+                'seconds': round(elapsed, 3),
+                'mib_per_second': round(read / mib / elapsed, 1) if elapsed else None,
+            }
+            started = time.perf_counter()
+            duplicate = store.put_path(sorted(source.iterdir())[0], kind='document',
+                                       origin='benchmark')
+            result['duplicate_put_ms'] = round((time.perf_counter() - started) * 1000, 2)
+            result['duplicate_deduplicated'] = bool(duplicate['deduplicated'])
+            started = time.perf_counter()
+            audit = store.audit(deep=True)
+            result['audit'] = {'seconds': round(time.perf_counter() - started, 3),
+                              'checked': audit['checked'],
+                              'problems': len(audit['missing']) + len(audit['corrupt'])}
+        finally:
+            store.close()
+
+        if result['encryption_available'] and objects_crypto.available():
+            sealed = root / 'sealed'
+            encryption.create(sealed, 'benchmark passphrase long enough')
+            try:
+                store = ObjectStore(sealed)
+                try:
+                    started = time.perf_counter()
+                    for path in sorted(source.iterdir()):
+                        store.put_path(path, kind='document', origin='benchmark')
+                    elapsed = time.perf_counter() - started
+                    result['put_sealed'] = {
+                        'seconds': round(elapsed, 3),
+                        'mib_per_second': round(total / mib / elapsed, 1) if elapsed else None,
+                        'stored_mib': round(store.status()['stored_bytes'] / mib, 1),
+                    }
+                    started = time.perf_counter()
+                    read = 0
+                    for path in sorted(source.iterdir()):
+                        object_id = store.db.execute(
+                            'SELECT object_id FROM object_sources WHERE original_name=?',
+                            (path.name,)).fetchone()[0]
+                        with store.open(object_id) as handle:
+                            for data in iter(lambda: handle.read(mib), b''):
+                                read += len(data)
+                    elapsed = time.perf_counter() - started
+                    result['read_sealed'] = {
+                        'seconds': round(elapsed, 3),
+                        'mib_per_second': round(read / mib / elapsed, 1) if elapsed else None,
+                    }
+                finally:
+                    store.close()
+            finally:
+                encryption.lock(sealed)
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+        if cleanup:
+            shutil.rmtree(root, ignore_errors=True)
+    return result
+
+
 def max_rss_mib():
     """Peak resident memory, or None where the platform cannot report it."""
     if resource is None:
@@ -168,6 +281,28 @@ def render_table(results):
             item['max_rss_mib'] if item['max_rss_mib'] is not None else 'n/a')) + ' |')
     return '\n'.join(lines)
 
+def render_managed(managed):
+    """A small table for the managed object store measurements."""
+    def rate(block):
+        if not block:
+            return 'not measured'
+        return f"{block['mib_per_second']} MiB/s ({block['seconds']} s)"
+
+    lines = ['| managed object store | result |', '|---|---|',
+             f"| payload | {managed['payload_mib']} MiB in "
+             f"{managed['chunk_mib']} MiB files |",
+             f"| write, plaintext | {rate(managed.get('put_plaintext'))} |",
+             f"| read, plaintext | {rate(managed.get('read_plaintext'))} |",
+             f"| write, sealed | {rate(managed.get('put_sealed'))} |",
+             f"| read, sealed | {rate(managed.get('read_sealed'))} |",
+             f"| duplicate file | {managed['duplicate_put_ms']} ms, deduplicated="
+             f"{managed['duplicate_deduplicated']} |",
+             f"| deep audit | {managed['audit']['seconds']} s over "
+             f"{managed['audit']['checked']} objects, "
+             f"{managed['audit']['problems']} problems |"]
+    return '\n'.join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sizes', default='10000',
@@ -177,6 +312,11 @@ def main(argv=None):
     parser.add_argument('--health', action='store_true', help='also time a full health scan')
     parser.add_argument('--seed', type=int, default=20261127)
     parser.add_argument('--json', help='write the JSON result to this new file')
+    parser.add_argument('--managed', type=int, metavar='MIB', default=0,
+                        help='also measure the managed object store with MIB of payload '
+                             '(0 skips it)')
+    parser.add_argument('--managed-chunk-mib', type=int, default=4,
+                        help='size of each synthetic payload file (default 4)')
     args = parser.parse_args(argv)
     sizes = [int(value) for value in args.sizes.split(',') if value.strip()]
     if not sizes or any(size < 1 or size > 1_000_000 for size in sizes):
@@ -192,9 +332,15 @@ def main(argv=None):
         results = [run_size(size, base, args.seed, args.health) for size in sizes]
         document = {'generated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
                     'machine': machine_description(), 'results': results}
+        if args.managed:
+            document['managed'] = run_managed(args.managed, args.managed_chunk_mib, base,
+                                              args.seed)
         text = json.dumps(document, indent=2)
         print(render_table(results))
         print()
+        if 'managed' in document:
+            print(render_managed(document['managed']))
+            print()
         print(text)
         if args.json:
             try:
