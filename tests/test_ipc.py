@@ -1081,6 +1081,61 @@ class AutoLockTests(unittest.TestCase):
             self.assertIn('result',server.handle(request('encryption_status')))
         encryption.lock(self.root)
 
+    def test_status_reports_the_countdown(self):
+        import hb_engine.ipc as ipc_module
+        from hb_engine import db, encryption
+        from hb_engine.preferences import load, save
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        encryption.create(self.root, 'a long enough passphrase')
+        prefs = load(self.root)
+        prefs['auto_lock_minutes'] = 2
+        save(self.root, prefs)
+        server = self._server()
+        with mock.patch.object(ipc_module, '_monotonic', return_value=1_000.0):
+            server._last_activity = 1_000.0 - 30.0
+            report = server.handle(request('encryption_status'))['result']
+        self.assertTrue(report['auto_lock']['enabled'])
+        self.assertEqual(report['auto_lock']['idle_limit_seconds'], 120)
+        self.assertEqual(report['auto_lock']['seconds_remaining'], 90)
+        encryption.lock(self.root)
+
+    def test_countdown_is_disabled_when_auto_lock_is_off(self):
+        from hb_engine import db, encryption
+        from hb_engine.preferences import load, save
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        encryption.create(self.root, 'a long enough passphrase')
+        prefs = load(self.root)
+        prefs['auto_lock_minutes'] = 0
+        save(self.root, prefs)
+        server = self._server()
+        report = server.handle(request('encryption_status'))['result']
+        self.assertFalse(report['auto_lock']['enabled'])
+        self.assertIsNone(report['auto_lock']['seconds_remaining'])
+        encryption.lock(self.root)
+
+    def test_polling_status_does_not_extend_the_idle_timer(self):
+        import hb_engine.ipc as ipc_module
+        from hb_engine import db, encryption
+        from hb_engine.preferences import load, save
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        encryption.create(self.root, 'a long enough passphrase')
+        prefs = load(self.root)
+        prefs['auto_lock_minutes'] = 1
+        save(self.root, prefs)
+        server = self._server()
+        server._last_activity = 0.0
+        with mock.patch.object(ipc_module, '_monotonic', return_value=59.0):
+            self.assertIn('result', server.handle(request('encryption_status')))
+        # A window polling its own lock state must not look like a user.
+        self.assertEqual(server._last_activity, 0.0)
+        with mock.patch.object(ipc_module, '_monotonic', return_value=61.0):
+            locked = server.handle(request('stats'))
+        self.assertEqual(locked['error']['code'], 'ARCHIVE_LOCKED')
+        self.assertFalse(db.session_unlocked(self.root))
+
 
 class ArchiveManagerTests(unittest.TestCase):
     """The archive manager screen: status only, no content, never writes."""
