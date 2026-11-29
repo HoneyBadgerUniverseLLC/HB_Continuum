@@ -1075,6 +1075,57 @@ fn objects_audit(state: State<AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn consolidate_inspect(
+    state: State<AppState>,
+    sources: Vec<String>,
+    passwords: Option<serde_json::Value>,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "consolidate_inspect",
+        json!({ "sources": sources, "passwords": passwords }),
+    )
+}
+
+#[tauri::command]
+fn consolidate_preview(
+    state: State<AppState>,
+    sources: Vec<String>,
+    destination: Option<String>,
+    passwords: Option<serde_json::Value>,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "consolidate_preview",
+        json!({ "sources": sources, "destination": destination, "passwords": passwords }),
+    )
+}
+
+#[tauri::command]
+fn consolidate_execute(
+    state: State<AppState>,
+    sources: Vec<String>,
+    destination: String,
+    consent: bool,
+    encrypt: Option<bool>,
+    password: Option<String>,
+    passwords: Option<serde_json::Value>,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "consolidate_execute",
+        json!({
+            "sources": sources,
+            "destination": destination,
+            "consent": consent,
+            "encrypt": encrypt.unwrap_or(false),
+            "password": password,
+            "passwords": passwords,
+        }),
+    )
+}
+
+#[tauri::command]
 fn object_preview(
     state: State<AppState>,
     object_id: Option<String>,
@@ -1214,6 +1265,7 @@ pub fn run() {
             encryption_keychain_status, encryption_keychain_remember,
             encryption_keychain_forget,
             archive_status, archive_manager, objects_audit, object_preview,
+            consolidate_inspect, consolidate_preview, consolidate_execute,
             intake_survey,
             intake_run, create_archive, set_archive, shutdown, preflight_check
         ])

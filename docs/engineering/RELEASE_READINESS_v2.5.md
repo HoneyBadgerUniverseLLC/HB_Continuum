@@ -69,7 +69,7 @@ byte-identical content.
 | Archive consolidation: execution into a new archive | Implemented: writes a new archive from several sources, re-ingests preserved message copies, re-seals objects under the destination key, copies research material with an explicit id map, keeps same-named dossiers apart, rebuilds both indexes, resumes after interruption, and refuses to switch the active archive (`tests/test_consolidate.py`). |
 | Archive-creation wizard | Implemented: the wizard explains Preserve (default) versus Reference and what each encryption option actually covers, and the chosen storage mode is written into the archive so later Preferences shows the real setting (`tests/test_ipc.py`). |
 | Unified intake | Implemented in the engine and the desktop Import view: one survey of a mixed selection (files, folders, email, mbox, Facebook export, documents, structured files) reporting source size, additional storage, supported and unsupported formats, preservation versus index coverage, then an import that reports preserved objects, indexed records, duplicates, unindexed-but-preserved entries and errors as **separate** counts (`tests/test_intake.py`, `intake_survey`/`intake_run` IPC). |
-| Unified workstation | Partial: a desktop **archive manager** screen reports location, schema versions, lock state, managed versus externally referenced storage by kind, preservation versus index coverage, object integrity and activity, with a cancellable deep re-hash (`tests/test_ipc.py`). The unified import centre is still **not implemented**. |
+| Unified workstation | Partial: a desktop **archive manager** screen reports location, schema versions, lock state, managed versus externally referenced storage by kind, preservation versus index coverage, object integrity and activity, with a cancellable deep re-hash (`tests/test_ipc.py`). The unified import centre, creation wizard and archive manager exist; the desktop migration workflow also exists (`desktop-migration`). |
 | Historical-intelligence workflows | Partial: retrieval, citation-checked answers and conversation history already existed; this adds **saved derived research** (question, provider, model, generation time, retrieval scope, records consulted, citations, user corrections kept beside the generated text) and a **deterministic chronology** of dated records with identifiers to cite. Thematic exploration, period comparison and hierarchical synthesis workflows are still **not implemented** (`tests/test_derived.py`). |
 | Packaged v2.5 desktop artefacts | Linux (x86_64/arm64) and Windows x86_64 built in CI; macOS **arm64** CLI and dmg built and smoke-tested locally on macOS 27.3 (not in CI — this account cannot run macOS Actions runners). macOS **x86_64 is not built**. |
 
@@ -109,11 +109,11 @@ preferences remain outside the boundary.
 1. The remaining historical-intelligence workflows: thematic exploration, period
    comparison, evolution of ideas, rediscovery of abandoned projects and
    hierarchical synthesis over the chronology that now exists.
-3. Separate authored posts from shared material and system-generated records in
+2. Separate authored posts from shared material and system-generated records in
    the Facebook importer. The over-broad filename and shape heuristics are fixed
    (`facebook-classification`); the authored-versus-shared distinction is still
    **not implemented**, so a reshared link and an original status both arrive as
    `post`.
-4. Benchmarks beyond what `docs/BENCHMARKS.md` already records (1M records,
+3. Benchmarks beyond what `docs/BENCHMARKS.md` already records (1M records,
    multi-gigabyte payloads, network and encrypted volumes), plus a macOS
    x86_64 build and a clean-machine qualification pass on every platform.

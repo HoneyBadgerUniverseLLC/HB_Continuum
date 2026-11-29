@@ -95,6 +95,7 @@ the release was qualified, not what it contains.
 | Password change: SQLCipher rekey plus content-key rewrap, with rollback | `password-rotation` | Implemented | `tests/test_encryption.py` (`PasswordRotationTests`) |
 | Read-only multi-archive inspection (schema, counts, encryption, coverage, problems) | `consolidate-inspect` | Implemented | `tests/test_consolidate.py` |
 | Consolidation preview: dedupe accounting, name collisions, space estimate, overlap refusal | `consolidate-preview` | Implemented | `tests/test_consolidate.py` |
+| Desktop migration workflow (inspect, preview, explicit approval, execute with progress) | `desktop-migration` | Implemented | `tests/test_ipc.py` (`ConsolidateIPCTests`), `frontend/src/components/MigrationView.vue` |
 | Consolidation execution into a new archive | `consolidate-execute` | Implemented | `tests/test_consolidate.py` (dedupe, id remapping, dossier conflicts, resume, encrypted destination) |
 | Inactivity auto-lock for encrypted archives (IPC) | `auto-lock` | Implemented | `tests/test_ipc.py` (`AutoLockTests`) |
 | Lock countdown in status, with polls that do not reset the idle timer | `lock-countdown` | Implemented | `tests/test_ipc.py` (`AutoLockTests`) |

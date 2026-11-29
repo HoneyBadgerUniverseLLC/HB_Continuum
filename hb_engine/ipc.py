@@ -2092,6 +2092,75 @@ class IPCServer:
 
         return self._start_job(work)
 
+    def _consolidate_inspect(self, params):
+        """Inspect several archives read-only. Sources are never written."""
+        from . import consolidate as consolidate_module
+        sources, passwords = self._source_paths_and_passwords(params, 'inspect')
+        try:
+            return consolidate_module.inspect(sources, passwords)
+        except consolidate_module.ConsolidationError as exc:
+            raise IPCError('CONSOLIDATE_FAILED', str(exc)) from None
+
+    def _consolidate_preview(self, params):
+        from . import consolidate as consolidate_module
+        sources, passwords = self._source_paths_and_passwords(params, 'preview')
+        destination = params.get('destination')
+        try:
+            return consolidate_module.preview(sources, destination, passwords,
+                                              free_bytes=None)
+        except consolidate_module.ConsolidationError as exc:
+            raise IPCError('CONSOLIDATE_FAILED', str(exc)) from None
+
+    def _source_paths_and_passwords(self, params, command):
+        sources = params.get('sources')
+        if not isinstance(sources, list) or not sources or not all(
+                isinstance(item, str) and item.strip() for item in sources):
+            raise IPCError('INVALID_PARAMS', 'sources must be a list of non-empty paths')
+        passwords = params.get('passwords') or {}
+        if not isinstance(passwords, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in passwords.items()):
+            raise IPCError('INVALID_PARAMS', 'passwords must be a path-to-password map')
+        return [str(Path(item).expanduser()) for item in sources], passwords
+
+    def _start_consolidate_execute(self, params):
+        from . import consolidate as consolidate_module
+        sources, passwords = self._source_paths_and_passwords(params, 'execute')
+        destination = params.get('destination')
+        if not isinstance(destination, str) or not destination.strip():
+            raise IPCError('INVALID_PARAMS', 'destination is required')
+        if params.get('consent') is not True:
+            raise IPCError('CONSENT_REQUIRED',
+                           'show the preview and require explicit approval before '
+                           'building a consolidated archive')
+        encrypt = params.get('encrypt') is True
+        password = params.get('password')
+        if encrypt and (not isinstance(password, str) or not password):
+            raise IPCError('INVALID_PARAMS',
+                           'an encrypted destination needs a non-empty password')
+        # Fail fast, before any job starts: an unreadable source must not spin up
+        # a background migration that can only end in a job_error.
+        listing = consolidate_module.inspect(sources, passwords)
+        if not any(report['readable'] for report in listing['sources']):
+            raise IPCError('CONSOLIDATE_FAILED',
+                           'no readable source archive; supply a password for '
+                           'encrypted sources')
+
+        def work(job_id, cancel_event):
+            def progress(stage, source, counts):
+                self._write(_event('progress', job_id=job_id, done=0, total=0,
+                                   hash=str(source),
+                                   status=f'{stage} {Path(source).name}'))
+            try:
+                return consolidate_module.execute(
+                    sources, destination, approve=lambda plan: True,
+                    passwords=passwords, encrypt=encrypt, password=password,
+                    progress=progress, cancel_event=cancel_event)
+            except consolidate_module.ConsolidationError as exc:
+                raise IPCError('CONSOLIDATE_FAILED', str(exc)) from None
+
+        return self._start_job(work)
+
     def _intake_survey(self, params):
         """Survey a mixed selection. Read-only: it creates nothing."""
         from . import intake as intake_module
@@ -2407,6 +2476,12 @@ class IPCServer:
                 return _result(request_id, _object_preview(self.root, params))
             if method == 'objects_audit':
                 return _result(request_id, self._start_object_audit())
+            if method == 'consolidate_inspect':
+                return _result(request_id, self._consolidate_inspect(params))
+            if method == 'consolidate_preview':
+                return _result(request_id, self._consolidate_preview(params))
+            if method == 'consolidate_execute':
+                return _result(request_id, self._start_consolidate_execute(params))
             if method == 'intake_survey':
                 return _result(request_id, self._intake_survey(params))
             if method == 'intake_run':

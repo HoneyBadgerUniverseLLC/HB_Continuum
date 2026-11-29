@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import OverviewView from "./components/OverviewView.vue";
 import ArchiveManagerView from "./components/ArchiveManagerView.vue";
+import MigrationView from "./components/MigrationView.vue";
 import SearchView from "./components/SearchView.vue";
 import AdvancedSearchView from "./components/AdvancedSearchView.vue";
 import ImportView from "./components/ImportView.vue";
@@ -41,6 +42,7 @@ interface EncryptionStatus {
 const tabs = [
   "Overview",
   "Archive",
+  "Migrate",
   "Intelligence",
   "Timeline",
   "Relationships",
@@ -63,6 +65,7 @@ const tab = ref<(typeof tabs)[number]>("Overview");
 const tabHelp: Record<(typeof tabs)[number], string> = {
   Overview: "Archive summary and coverage",
   Archive: "Archive location, encryption, storage and integrity",
+  Migrate: "Combine several archives into a new one",
   Intelligence: "Ask questions and inspect cited evidence",
   Timeline: "Browse records in date order",
   Relationships: "Thread co-participation",
@@ -536,6 +539,7 @@ onUnmounted(() => {
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <OverviewView v-if="tab === 'Overview'" :on-error="reportError" :on-changed="refreshStats" />
         <ArchiveManagerView v-else-if="tab === 'Archive'" :on-error="reportError" :on-changed="refreshStats" />
+        <MigrationView v-else-if="tab === 'Migrate'" :on-error="reportError" :on-changed="refreshStats" />
         <IntelligenceView v-else-if="tab === 'Intelligence'" :on-error="reportError" :on-changed="refreshStats" />
         <SearchView v-else-if="tab === 'Search'" :on-error="reportError" :on-changed="refreshStats" />
         <AdvancedSearchView v-else-if="tab === 'Advanced'" :on-error="reportError" :on-changed="refreshStats" />
