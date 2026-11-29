@@ -301,7 +301,7 @@ class IPCServerTests(unittest.TestCase):
             resp=self.server.handle(request('create_archive',path=str(target),
                                             password='correct horse battery'))
         self.assertEqual(resp['result']['encrypted'],True)
-        patched.assert_called_once_with(str(target),'correct horse battery')
+        patched.assert_called_once_with(str(target),'correct horse battery',None)
 
     def test_dossier_rejects_an_unknown_action(self):
         resp=self.server.handle(request('dossier',action='shred'))
@@ -1254,3 +1254,45 @@ class ArchiveManagerTests(unittest.TestCase):
         result = complete[-1]['result']
         self.assertEqual(result['checked'], result['objects'])
         self.assertEqual(len(result['corrupt']), 1)
+
+
+class CreateArchiveStorageModeTests(unittest.TestCase):
+    """The wizard's Reference-versus-Preserve choice must reach the archive."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def create(self, **params):
+        from hb_engine.ipc import IPCServer
+        server = IPCServer(self.base, out=io.StringIO())
+        return server.handle(request('create_archive', **params))
+
+    def test_storage_mode_is_recorded_in_preferences(self):
+        from hb_engine.preferences import load
+        root = self.base / 'reference'
+        response = self.create(path=str(root), storage_mode='Reference')
+        self.assertNotIn('error', response, response)
+        self.assertEqual(response['result']['storage_mode'], 'Reference')
+        self.assertEqual(load(root)['storage_mode'], 'Reference')
+
+    def test_preserve_is_recorded_too(self):
+        from hb_engine.preferences import load
+        root = self.base / 'preserve'
+        response = self.create(path=str(root), storage_mode='Preserve')
+        self.assertNotIn('error', response, response)
+        self.assertEqual(load(root)['storage_mode'], 'Preserve')
+
+    def test_an_omitted_mode_leaves_the_default_in_place(self):
+        from hb_engine.preferences import load
+        root = self.base / 'default'
+        response = self.create(path=str(root))
+        self.assertNotIn('error', response, response)
+        self.assertNotIn('storage_mode', response['result'])
+        self.assertEqual(load(root)['storage_mode'], 'Preserve')
+
+    def test_an_unknown_mode_is_refused(self):
+        response = self.create(path=str(self.base / 'nonsense'), storage_mode='Guess')
+        self.assertEqual(response['error']['code'], 'INVALID_PARAMS')
+        self.assertFalse((self.base / 'nonsense').exists())

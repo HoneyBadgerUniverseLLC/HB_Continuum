@@ -33,6 +33,7 @@ interface Preflight {
 const step = ref(1);
 const path = ref("~/.hb-continuum");
 const encrypted = ref(false);
+const storageMode = ref<"Preserve" | "Reference">("Preserve");
 const password = ref("");
 const passwordAgain = ref("");
 const preflight = ref<Preflight | null>(null);
@@ -85,6 +86,7 @@ async function createOrOpen() {
       await invoke("create_archive", {
         path: path.value.trim(),
         password: encrypted.value ? password.value : null,
+        storageMode: storageMode.value,
       });
       await invoke("set_archive", { path: path.value.trim() });
     }
@@ -177,6 +179,31 @@ onMounted(() => {
       <button type="button" @click="chooseFolder">Choose folder…</button>
 
       <fieldset>
+        <legend>Storage mode</legend>
+        <label class="choice">
+          <input v-model="storageMode" type="radio" value="Preserve" />
+          <span>
+            <strong>Preserve (recommended)</strong>
+            Copies each original — email, attachments, exported files, documents,
+            photos and video — into the archive. The archive keeps working when the
+            original folder moves, is reorganised or is deleted, and an encrypted
+            archive then protects that copy too. It needs the space: roughly the
+            size of everything you import.
+          </span>
+        </label>
+        <label class="choice">
+          <input v-model="storageMode" type="radio" value="Reference" />
+          <span>
+            <strong>Reference</strong>
+            Indexes files where they already are and records only their path.
+            Nothing is copied, so nothing can be recovered if the original is
+            moved, edited or deleted, and an encrypted archive does not protect
+            those files.
+          </span>
+        </label>
+      </fieldset>
+
+      <fieldset>
         <legend>Protection</legend>
         <label class="choice">
           <input v-model="encrypted" type="radio" :value="false" />
@@ -190,9 +217,10 @@ onMounted(() => {
           <input v-model="encrypted" type="radio" :value="true" />
           <span>
             <strong>Encrypted archive (SQLCipher)</strong>
-            The databases are encrypted with a password you choose; the password is
-            required every time the archive is opened. Raw .eml files and exported
-            files stay outside the database encryption boundary either way.
+            The databases, the managed object store and the preserved copy of every
+            message are encrypted with a password you choose, which is required
+            every time the archive is opened. Files you leave in Reference mode,
+            plus preferences, exports and logs, stay outside that boundary.
           </span>
         </label>
       </fieldset>
