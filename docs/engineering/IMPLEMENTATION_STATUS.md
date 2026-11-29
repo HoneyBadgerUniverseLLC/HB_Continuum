@@ -93,6 +93,8 @@ the release was qualified, not what it contains.
 | Preserve mode for Facebook and other social exports | `preserve-social` | Not yet committed | No importer routes through the object store yet |
 | Password change: SQLCipher rekey plus content-key rewrap, with rollback | `password-rotation` | Implemented | `tests/test_encryption.py` (`PasswordRotationTests`) |
 | Consolidated multi-archive migration | `archive-consolidation` | Not yet committed | No implementation in this tree |
+| Inactivity auto-lock for encrypted archives (IPC) | `auto-lock` | Implemented | `tests/test_ipc.py` (`AutoLockTests`) |
+| MCP server refuses encrypted archives instead of failing obscurely | `mcp-lock-refusal` | Implemented | `tests/test_mcp_server.py` |
 | v2.5 desktop archive manager and import centre | `v25-workstation` | Not yet committed | No implementation in this tree |
 | Opt-in local OCR for scanned PDFs and images | `ocr-extraction` | Experimental (flag-gated) | Requires `tesseract` (and `pdftoppm` for PDFs) plus `ocr_enabled`; `tests/test_documents.py` |
 | Streamed model tokens over IPC | `model-streaming` | Implemented | `tests/test_intelligence.py` |

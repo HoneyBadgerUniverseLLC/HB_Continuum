@@ -1018,3 +1018,65 @@ class IPCServerTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+class AutoLockTests(unittest.TestCase):
+    """An idle encrypted archive locks itself before serving a new request."""
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)/'archive'
+        self.a=None
+
+    def tearDown(self):
+        if self.a is not None:
+            self.a.db.close()
+
+    def _server(self):
+        from hb_engine.ipc import IPCServer
+        return IPCServer(self.root,out=io.StringIO())
+
+    def _plain_archive(self):
+        self.a=Archive(self.root)
+        self.a.ingest(b'From: a@example.invalid\r\nSubject: Idle\r\n'
+                      b'Date: Tue, 02 Jan 2024 09:00:00 +0000\r\n\r\nBody')
+
+    def test_plaintext_archive_never_auto_locks(self):
+        self._plain_archive()
+        server=self._server()
+        server._last_activity=-10_000
+        self.assertEqual(server._auto_lock_seconds(),0)
+        self.assertIn('result',server.handle(request('stats')))
+
+    def test_encrypted_archive_locks_after_the_configured_idle_time(self):
+        import hb_engine.ipc as ipc_module
+        from hb_engine import db, encryption
+        from hb_engine.preferences import load, save
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        encryption.create(self.root,'a long enough passphrase')
+        encryption.lock(self.root)
+        encryption.unlock(self.root,'a long enough passphrase')
+        prefs=load(self.root)
+        prefs['auto_lock_minutes']=1
+        save(self.root,prefs)
+        server=self._server()
+        with mock.patch.object(ipc_module,'_monotonic',return_value=10_000.0):
+            server._last_activity=10_000.0-120.0
+            locked=server.handle(request('stats'))
+        self.assertEqual(locked['error']['code'],'ARCHIVE_LOCKED')
+        self.assertFalse(db.session_unlocked(self.root))
+
+    def test_unlock_and_status_are_never_blocked_by_the_lock(self):
+        import hb_engine.ipc as ipc_module
+        from hb_engine import db, encryption
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        encryption.create(self.root,'a long enough passphrase')
+        server=self._server()
+        with mock.patch.object(ipc_module,'_monotonic',return_value=1_000.0):
+            server._last_activity=0.0
+            self.assertIn('result',server.handle(request('archive_status')))
+            self.assertIn('result',server.handle(request('encryption_status')))
+        encryption.lock(self.root)
