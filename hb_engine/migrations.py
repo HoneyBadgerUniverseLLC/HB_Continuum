@@ -394,6 +394,26 @@ ARCHIVE_V11 = (
     'ON record_embeddings(source_type, model)',
 )
 
+CATALOG_V6 = (
+    'CREATE TABLE IF NOT EXISTS objects('
+    'object_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL UNIQUE, '
+    'size INTEGER NOT NULL, stored_size INTEGER NOT NULL, '
+    "mime TEXT NOT NULL DEFAULT '', codec TEXT NOT NULL, "
+    'nonce_prefix BLOB, salt BLOB, created_at TEXT NOT NULL, last_verified_at TEXT)',
+    'CREATE INDEX IF NOT EXISTS objects_by_hash ON objects(content_hash)',
+    'CREATE TABLE IF NOT EXISTS object_sources('
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'object_id TEXT NOT NULL REFERENCES objects(object_id) ON DELETE CASCADE, '
+    "original_name TEXT NOT NULL, original_path TEXT, mime TEXT NOT NULL DEFAULT '', "
+    "kind TEXT NOT NULL DEFAULT 'other', origin TEXT NOT NULL DEFAULT '', "
+    'source_type TEXT, record_id TEXT, '
+    "metadata_json TEXT NOT NULL DEFAULT '{}', preserved_at TEXT NOT NULL)",
+    'CREATE INDEX IF NOT EXISTS object_sources_by_object '
+    'ON object_sources(object_id)',
+    'CREATE INDEX IF NOT EXISTS object_sources_by_record '
+    'ON object_sources(source_type, record_id)',
+)
+
 MIGRATIONS = {
     'archive': {1: ARCHIVE_V1, 2: ARCHIVE_V2, 3: ARCHIVE_V3, 4: ARCHIVE_V4,
                 5: ARCHIVE_V5, 6: ARCHIVE_V6, 7: ARCHIVE_V7,
@@ -404,7 +424,7 @@ MIGRATIONS = {
     'research': {1: RESEARCH_V1, 2: RESEARCH_V2, 3: RESEARCH_V3, 4: RESEARCH_V4,
                  5: RESEARCH_V5, 6: RESEARCH_V6, 7: RESEARCH_V7},
     'catalog': {1: CATALOG_V1, 2: CATALOG_V2, 3: CATALOG_V3, 4: CATALOG_V4,
-                5: CATALOG_V5},
+                5: CATALOG_V5, 6: CATALOG_V6},
 }
 
 def target_version(name):

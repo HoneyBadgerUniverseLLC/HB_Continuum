@@ -335,7 +335,8 @@ def _document_metadata(path, label, extension, size, digest, extracted, occurred
     }
 
 
-def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=None):
+def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=None,
+                 preserve=None):
     from .catalog import Catalog
     from .dispatch import Archive
     if ocr is None:
@@ -346,6 +347,22 @@ def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=
             ocr = False
     if ocr and tools is None:
         tools = ocr_available()
+    if preserve is None:
+        try:
+            from .preferences import load as _load_mode
+            preserve = _load_mode(root).get('storage_mode') == 'Preserve'
+        except (OSError, ValueError):
+            preserve = False
+    store = None
+    preserve_error = None
+    if preserve:
+        try:
+            from .encryption import objects_codec
+            from .objects import ObjectStore
+            store = ObjectStore(root, codec=objects_codec(root))
+        except Exception as exc:  # locked or unavailable: report, never guess
+            preserve_error = f'{type(exc).__name__}: {exc}'
+            preserve = False
     files, warnings = _expand(paths)
     catalog = Catalog(root)
     archive = None
@@ -353,8 +370,12 @@ def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=
         'files_discovered': len(files), 'files_imported': 0, 'files_skipped': 0,
         'files_unsupported': 0, 'records_imported': 0, 'records_duplicate': 0,
         'extraction_failures': 0, 'characters_indexed': 0, 'pages_indexed': 0,
+        'objects_preserved': 0, 'objects_duplicate': 0,
+        'preserve_failures': 0, 'preserve': preserve,
         'cancelled': False, 'warnings': warnings, 'errors': [],
     }
+    if preserve_error:
+        counts['warnings'].append('preservation is off: ' + preserve_error)
     status = 'ok'
     total = len(files)
     try:
@@ -389,6 +410,24 @@ def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=
                     occurred, precision = _iso_from_mtime(path)
                     metadata = _document_metadata(path, label, extension, size, digest,
                                                   extracted, occurred, precision)
+                    if store is not None:
+                        try:
+                            preserved = store.put_path(
+                                path, name=path.name, kind='document',
+                                origin='documents', source_type='document',
+                                record_id=digest,
+                                metadata={'label': label, 'extension': extension},
+                                cancel_event=cancel_event)
+                            metadata['object_id'] = preserved['object_id']
+                            if preserved['deduplicated']:
+                                counts['objects_duplicate'] += 1
+                            else:
+                                counts['objects_preserved'] += 1
+                        except Exception as exc:
+                            counts['preserve_failures'] = (
+                                counts.get('preserve_failures', 0) + 1)
+                            counts['warnings'].append(
+                                f'{path}: not preserved ({type(exc).__name__}: {exc})')
                     attachments = extracted['pages'][:MAX_PAGES]
                     with catalog.db:
                         catalog.add_file(digest, 'document', label, str(path), size, _utcnow())
@@ -431,5 +470,7 @@ def import_files(paths, root, progress=None, cancel_event=None, ocr=None, tools=
         return counts
     finally:
         catalog.close()
+        if store is not None:
+            store.close()
         if archive is not None:
             archive.db.close()
