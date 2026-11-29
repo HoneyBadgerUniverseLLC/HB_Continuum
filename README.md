@@ -232,6 +232,15 @@ Rotate an encrypted archive's password without re-encrypting preserved objects:
 python3 dispatch.py --archive ~/EncryptedArchive change-password
 ```
 
+Optionally remember the password in the operating system's credential store so
+the archive opens without typing it — opt-in, and only an OS backend is
+accepted:
+
+```sh
+python3 dispatch.py --archive ~/EncryptedArchive keychain remember --yes
+python3 dispatch.py --archive ~/EncryptedArchive keychain forget
+```
+
 Check which optional capabilities a given installation actually has:
 
 ```sh

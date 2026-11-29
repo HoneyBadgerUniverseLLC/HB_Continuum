@@ -82,6 +82,13 @@ const stats = ref<Stats | null>(null);
 const error = ref("");
 const verifyResult = ref<{ checked: number; bad: string[] } | null>(null);
 const encryption = ref<EncryptionStatus>({ encrypted: false, unlocked: false });
+interface KeychainStatus {
+  available: boolean;
+  stored: boolean;
+  service: string;
+}
+const keychain = ref<KeychainStatus>({ available: false, stored: false, service: "" });
+const rememberOnUnlock = ref(false);
 const password = ref("");
 const unlocking = ref(false);
 const working = ref(false);
@@ -115,8 +122,17 @@ async function refreshEncryption() {
     if (encryption.value.encrypted && !encryption.value.unlocked) {
       stats.value = null;
     }
+    await refreshKeychain();
   } catch (e) {
     error.value = String(e);
+  }
+}
+
+async function refreshKeychain() {
+  try {
+    keychain.value = (await invoke("encryption_keychain_status")) as KeychainStatus;
+  } catch {
+    keychain.value = { available: false, stored: false, service: "" };
   }
 }
 
@@ -214,12 +230,50 @@ async function unlockArchive() {
     encryption.value = (await invoke("encryption_unlock", {
       password: password.value,
     })) as EncryptionStatus;
+    if (rememberOnUnlock.value && keychain.value.available) {
+      // Consent here is the checkbox the user just ticked; the engine refuses
+      // to store a password without it.
+      try {
+        keychain.value = (await invoke("encryption_keychain_remember", {
+          password: password.value,
+          consent: true,
+        })) as KeychainStatus;
+      } catch (e) {
+        error.value = `Password not saved: ${String(e)}`;
+      }
+    }
     password.value = "";
+    rememberOnUnlock.value = false;
     await refreshStats();
   } catch (e) {
     error.value = String(e);
   } finally {
     unlocking.value = false;
+  }
+}
+
+async function unlockFromKeychain() {
+  unlocking.value = true;
+  error.value = "";
+  try {
+    encryption.value = (await invoke("encryption_unlock", {
+      use_keychain: true,
+    })) as EncryptionStatus;
+    await refreshStats();
+  } catch (e) {
+    error.value = String(e);
+    await refreshKeychain();
+  } finally {
+    unlocking.value = false;
+  }
+}
+
+async function forgetKeychainPassword() {
+  error.value = "";
+  try {
+    keychain.value = (await invoke("encryption_keychain_forget")) as KeychainStatus;
+  } catch (e) {
+    error.value = String(e);
   }
 }
 
@@ -303,6 +357,13 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
         <button v-if="encryption.encrypted && encryption.unlocked" @click="lockArchive">
           Lock
         </button>
+        <button
+          v-if="encryption.encrypted && encryption.unlocked && keychain.stored"
+          @click="forgetKeychainPassword"
+          title="Remove the password this archive remembers in the OS credential store"
+        >
+          Forget saved password
+        </button>
       </div>
     </header>
 
@@ -349,6 +410,27 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
         <button :disabled="unlocking || !password" @click="unlockArchive">
           {{ unlocking ? "Unlocking…" : "Unlock" }}
         </button>
+      </div>
+      <div v-if="keychain.available" class="keychain">
+        <label v-if="!keychain.stored" class="checkbox">
+          <input v-model="rememberOnUnlock" type="checkbox" />
+          Remember this password in the operating system's credential store
+        </label>
+        <template v-else>
+          <div class="row">
+            <button :disabled="unlocking" @click="unlockFromKeychain">
+              {{ unlocking ? "Unlocking…" : "Unlock with the saved password" }}
+            </button>
+            <button :disabled="unlocking" @click="forgetKeychainPassword">
+              Forget the saved password
+            </button>
+          </div>
+          <p class="meta">
+            A saved password means this archive opens without anyone typing it, for as long as
+            you stay logged in to this computer. <strong>Forget the saved password</strong>
+            before anyone else uses this account.
+          </p>
+        </template>
       </div>
     </section>
 
@@ -457,6 +539,17 @@ onUnmounted(() => window.removeEventListener("keydown", handleShortcut));
   border-bottom: 1px solid var(--hb-border-strong);
   font-size: 0.9rem;
   line-height: 1.4;
+}
+.keychain {
+  margin-top: 12px;
+  max-width: 62ch;
+}
+.keychain .checkbox {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 0.9rem;
+  color: var(--hb-text);
 }
 .boundary-notice code {
   font-size: 0.85em;

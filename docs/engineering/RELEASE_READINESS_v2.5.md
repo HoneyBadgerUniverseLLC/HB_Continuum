@@ -57,10 +57,10 @@ byte-identical content.
 | Externally referenced files encrypted | **Not implemented**: Reference-mode documents, exports and logs stay outside the boundary. |
 | Password change (rekey + rewrap) | Implemented: `dispatch.py change-password` rekeys every SQLCipher database and rewraps the content key; a failure rekeys back to the old key and leaves the descriptor untouched (`PasswordRotationTests`). Preserved objects are never re-encrypted. |
 | Inactivity auto-lock (IPC) | Implemented: an unlocked encrypted archive locks itself after `auto_lock_minutes` idle and answers `ARCHIVE_LOCKED` until unlocked; unlock/status/ping are never blocked (`AutoLockTests`). |
-| Keyring-consented unlock, desktop lock UI | **Not implemented.** |
+| Keyring-consented unlock, desktop lock UI | Implemented: opt-in OS credential-store unlock (`keychain remember|forget|status`, consent required in the API and the UI), opaque account names, plaintext keyring backends refused, remembered password updated on rotation, plus the desktop lock/unlock panel (`tests/test_keyring_unlock.py`). A desktop inactivity countdown is still **not implemented** (the engine auto-locks; the UI does not show a timer). |
 | Archive consolidation: inspection and preview | Implemented: read-only inspection of every source (schema versions, encryption, counts, missing copies, verification) and a plan with cross-source dedupe accounting, name collisions, space estimate and overlap refusal (`tests/test_consolidate.py`). |
 | Archive consolidation: execution into a new archive | Implemented: writes a new archive from several sources, re-ingests preserved message copies, re-seals objects under the destination key, copies research material with an explicit id map, keeps same-named dossiers apart, rebuilds both indexes, resumes after interruption, and refuses to switch the active archive (`tests/test_consolidate.py`). |
-| Unified workstation | Partial: a desktop **archive manager** screen reports location, schema versions, lock state, managed versus externally referenced storage by kind, preservation versus index coverage, object integrity and activity, with a cancellable deep re-hash (`tests/test_ipc.py`). The unified import centre and a keyring-consented unlock are still **not implemented**. |
+| Unified workstation | Partial: a desktop **archive manager** screen reports location, schema versions, lock state, managed versus externally referenced storage by kind, preservation versus index coverage, object integrity and activity, with a cancellable deep re-hash (`tests/test_ipc.py`). The unified import centre is still **not implemented**. |
 | Historical-intelligence workflows beyond existing retrieval | **Not implemented.** |
 | Packaged v2.5 desktop artefacts | **Not built.** The published v2.0.0 release has no macOS artefact at all. |
 
@@ -95,11 +95,10 @@ preferences remain outside the boundary.
 
 ## Recommended next actions, in order
 
-1. Keyring-consented unlock and the desktop lock/unlock surface, so the
-   encryption that exists can actually be operated from the application.
-2. The v2.5 workstation: archive manager (storage and coverage panels, missing
-   or corrupt objects), the import centre, and the archive-creation wizard that
-   explains Reference versus Preserve.
+1. The desktop inactivity countdown and a lock indicator in the header, so the
+   auto-lock that already exists in the engine is visible before it happens.
+2. The v2.5 workstation: the unified import centre, and the archive-creation
+   wizard that explains Reference versus Preserve before a folder is created.
 3. Historical-intelligence workflows: chronological reconstruction, hierarchical
    synthesis, and saved derived research with model/provider/citation metadata.
 4. Correct the Facebook importer's filename and JSON-shape heuristics, and

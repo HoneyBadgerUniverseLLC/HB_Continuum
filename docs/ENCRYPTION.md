@@ -67,13 +67,45 @@ localStorage, logs or command-line arguments. The **Lock** button clears the
 process key. Locking is refused while a background job is active; cancel the
 job first.
 
+### Remembering the password
+
+An encrypted archive can remember its password in the operating system's
+credential store so it opens without anyone typing it. That trades one risk for
+another: the archive then protects exactly as much as the logged-in account
+does, until the saved credential is forgotten. It is therefore never a default.
+
+```sh
+python3 dispatch.py --archive ~/encrypted-archive keychain status
+python3 dispatch.py --archive ~/encrypted-archive keychain remember --yes
+python3 dispatch.py --archive ~/encrypted-archive keychain forget
+```
+
+- `remember` verifies the password by unlocking the archive before storing it,
+  so a remembered credential always works at the moment it is saved.
+- The keychain account is a truncated hash of the resolved archive path, so the
+  operating system's credential list does not record where the archive lives.
+  **Moving or renaming the archive loses the saved credential**; that is
+  intentional.
+- The password is handed to the normal unlock path; no key is derived from, or
+  stored beside, the remembered secret.
+- Only operating-system backends are accepted (macOS Keychain, Windows
+  Credential Manager, Secret Service, KWallet). A file-based keyring is refused
+  rather than silently writing the password into a plain file.
+- `change-password` updates a remembered password automatically; if the
+  remembered password no longer opens the archive, unlocking says so and asks
+  you to forget it rather than reporting a corrupt archive.
+- In the desktop app the same thing is a checkbox on the unlock panel, and the
+  saved credential can be forgotten from the header or the unlock panel.
+
 ### IPC
 
 The engine protocol exposes:
 
 - `encryption_status`
-- `encryption_unlock` with a `password` parameter
+- `encryption_unlock` with either a `password` parameter or `use_keychain: true`
 - `encryption_lock`
+- `encryption_keychain_status`, `encryption_keychain_remember` (requires
+  `consent: true`) and `encryption_keychain_forget`
 
 These operate on the running engine process only. Closing the process or
 locking explicitly discards the in-memory key.
@@ -111,12 +143,14 @@ archive is unlocked. A restored encrypted archive starts locked.
   invented by this project.
 - Passwords are never stored in preferences, logs, Git, command-line arguments,
   localStorage or ordinary unprotected files.
-- OS credential storage is not used in this milestone. No keychain consent
-  prompt or persistent credential has been added.
-
-There is no password change, key rotation, recovery key or password-reset
-workflow. **If the password is lost, the encrypted databases cannot be
-recovered by the application.**
+- OS credential storage is optional and opt-in: see
+  [Remembering the password](#remembering-the-password). Nothing is stored until
+  the user ticks the consent box or passes `--yes`, and a plaintext keyring
+  backend is refused.
+- There is no recovery key or password-reset workflow. **If the password is
+  lost and no remembered copy remains, the encrypted databases cannot be
+  recovered by the application.** Password change exists; see
+  [Changing the password](#changing-the-password).
 
 ## Data boundary at a glance
 

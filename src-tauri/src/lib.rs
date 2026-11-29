@@ -1007,8 +1007,39 @@ fn encryption_status(state: State<AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn encryption_unlock(state: State<AppState>, password: String) -> Result<Value, String> {
-    call(&state, "encryption_unlock", json!({ "password": password }))
+fn encryption_unlock(
+    state: State<AppState>,
+    password: Option<String>,
+    use_keychain: Option<bool>,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "encryption_unlock",
+        json!({ "password": password, "use_keychain": use_keychain.unwrap_or(false) }),
+    )
+}
+
+#[tauri::command]
+fn encryption_keychain_status(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "encryption_keychain_status", json!({}))
+}
+
+#[tauri::command]
+fn encryption_keychain_remember(
+    state: State<AppState>,
+    password: String,
+    consent: bool,
+) -> Result<Value, String> {
+    call(
+        &state,
+        "encryption_keychain_remember",
+        json!({ "password": password, "consent": consent }),
+    )
+}
+
+#[tauri::command]
+fn encryption_keychain_forget(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "encryption_keychain_forget", json!({}))
 }
 
 #[tauri::command]
@@ -1144,6 +1175,8 @@ pub fn run() {
             export_evidence, schedule_status, schedule_profile_save,
             schedule_profile_enabled, schedule_run,
             encryption_status, encryption_unlock, encryption_lock,
+            encryption_keychain_status, encryption_keychain_remember,
+            encryption_keychain_forget,
             archive_status, archive_manager, objects_audit, create_archive, set_archive, shutdown, preflight_check
         ])
         .build(tauri::generate_context!())

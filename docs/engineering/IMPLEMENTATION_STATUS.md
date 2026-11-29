@@ -97,6 +97,7 @@ the release was qualified, not what it contains.
 | Consolidation preview: dedupe accounting, name collisions, space estimate, overlap refusal | `consolidate-preview` | Implemented | `tests/test_consolidate.py` |
 | Consolidation execution into a new archive | `consolidate-execute` | Implemented | `tests/test_consolidate.py` (dedupe, id remapping, dossier conflicts, resume, encrypted destination) |
 | Inactivity auto-lock for encrypted archives (IPC) | `auto-lock` | Implemented | `tests/test_ipc.py` (`AutoLockTests`) |
+| Opt-in OS credential-store unlock with explicit consent | `keychain-unlock` | Implemented | `tests/test_keyring_unlock.py` (consent, opaque account, plaintext backend refused, rotation, IPC, CLI) |
 | MCP server refuses encrypted archives instead of failing obscurely | `mcp-lock-refusal` | Implemented | `tests/test_mcp_server.py` |
 | Sealed raw message store for encrypted archives | `sealed-raw-store` | Implemented | `tests/test_rawstore.py` |
 | Single accessor for message bytes (plain or sealed) used by every reader | `rawstore-accessor` | Implemented | `tests/test_rawstore.py`, `tests/test_dispatch.py` |
