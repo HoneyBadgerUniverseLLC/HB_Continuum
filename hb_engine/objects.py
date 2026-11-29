@@ -422,6 +422,25 @@ class ObjectStore:
                 'created_at')
         return dict(zip(keys, row))
 
+    def associate(self, object_id, *, name, original_path=None, mime='', kind='other',
+                  origin='', record_id=None, source_type=None, metadata=None):
+        """Attach another logical source to a preserved object.
+
+        Used when the same bytes are known by several names or records; the
+        blob is not written again. Repeating an identical association is a
+        no-op so imports and migrations can be re-run safely.
+        """
+        self.get(object_id)
+        metadata_json = json.dumps(dict(metadata or {}), sort_keys=True)
+        existing = self.db.execute(
+            'SELECT id FROM object_sources WHERE object_id=? AND original_name=? '
+            'AND kind=? AND origin=? AND record_id IS ? AND metadata_json=?',
+            (object_id, name, kind, origin or '', record_id, metadata_json)).fetchone()
+        if existing is not None:
+            return int(existing[0])
+        return self._associate(object_id, name, original_path or '', mime, kind, origin,
+                               record_id, source_type, dict(metadata or {}))
+
     def _associate(self, object_id, original_name, original_path, mime, kind, origin,
                    record_id, source_type, metadata):
         with self.db:

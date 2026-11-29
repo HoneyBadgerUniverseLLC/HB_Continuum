@@ -205,11 +205,26 @@ python3 dispatch.py --archive ~/Archive consolidate inspect ~/OldA ~/OldB
 python3 dispatch.py --archive ~/Archive consolidate preview ~/OldA ~/OldB --out ~/Merged
 ```
 
-Both are read-only: sources are opened `mode=ro`, encrypted ones only with a
-password you supply, and the preview reports unique-versus-duplicate messages,
-deduplicated preserved content, name collisions between dossiers/collections/
-entities, and whether the destination has room. Writing the merged archive is
-not implemented yet.
+`inspect` and `preview` are read-only: sources are opened `mode=ro`, encrypted
+ones only with a password you supply, and the preview reports
+unique-versus-duplicate messages, deduplicated preserved content, name
+collisions between dossiers/collections/entities, and whether the destination
+has room.
+
+Then build the merged archive — always into a **new** directory:
+
+```sh
+python3 dispatch.py --archive ~/Archive consolidate execute ~/OldA ~/OldB \
+    --out ~/Merged --encrypt
+```
+
+`execute` prints the preview, asks for confirmation (`--yes` to skip), copies
+every source read-only, re-seals preserved objects under the destination's own
+key, keeps same-named dossiers apart instead of merging them, rebuilds both
+full-text indexes, and finishes with an integrity report. It never switches the
+active archive: opening `~/Merged` is your decision. An interrupted run resumes
+by running the same command again. See
+[docs/MIGRATION.md](docs/MIGRATION.md#consolidating-several-archives).
 
 Rotate an encrypted archive's password without re-encrypting preserved objects:
 

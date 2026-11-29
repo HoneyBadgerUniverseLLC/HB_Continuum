@@ -59,18 +59,18 @@ byte-identical content.
 | Inactivity auto-lock (IPC) | Implemented: an unlocked encrypted archive locks itself after `auto_lock_minutes` idle and answers `ARCHIVE_LOCKED` until unlocked; unlock/status/ping are never blocked (`AutoLockTests`). |
 | Keyring-consented unlock, desktop lock UI | **Not implemented.** |
 | Archive consolidation: inspection and preview | Implemented: read-only inspection of every source (schema versions, encryption, counts, missing copies, verification) and a plan with cross-source dedupe accounting, name collisions, space estimate and overlap refusal (`tests/test_consolidate.py`). |
-| Archive consolidation: execution into a new archive | **Not implemented.** |
+| Archive consolidation: execution into a new archive | Implemented: writes a new archive from several sources, re-ingests preserved message copies, re-seals objects under the destination key, copies research material with an explicit id map, keeps same-named dossiers apart, rebuilds both indexes, resumes after interruption, and refuses to switch the active archive (`tests/test_consolidate.py`). |
 | Unified workstation (archive manager, import centre, lock UI) | **Not implemented.** |
 | Historical-intelligence workflows beyond existing retrieval | **Not implemented.** |
 | Packaged v2.5 desktop artefacts | **Not built.** The published v2.0.0 release has no macOS artefact at all. |
 
 Because of these gaps, **no comprehensive-archive-encryption claim is made**.
-`docs/SECURITY_MODEL.md` says plainly that EML files and external references
-remain plaintext.
+`docs/SECURITY_MODEL.md` says plainly that external references, exports and
+preferences remain outside the boundary.
 
 ## Verification performed
 
-- 640 Python tests pass on 3.12 with `cryptography` and `sqlcipher3` present
+- 706 Python tests pass on 3.12 with `cryptography` and `sqlcipher3` present
   (1 skipped); previously 24 skipped without the optional bindings.
 - `mypy` clean over 47 files.
 - `scripts/check_doc_fidelity.py`: 30/30 release-note claims.
@@ -81,8 +81,9 @@ remain plaintext.
 
 1. **Preserve coverage is partial.** The UI must not imply that Preserve mode
    protects material the importers do not yet route through the store.
-2. **Encryption coverage is partial.** Databases and preserved objects are
-   encrypted; `raw/`, exports, staging and preferences are not.
+2. **Encryption coverage is partial.** Databases, preserved objects and the
+   `raw/` message store are encrypted; exports, staging, preferences and
+   Reference-mode external files are not.
 3. **No independent audit.** The crypto is standard-library-plus-`cryptography`
    AES-GCM used conventionally, with tests for the failure modes, but it has not
    been reviewed by anyone else.
@@ -94,12 +95,15 @@ remain plaintext.
 
 ## Recommended next actions, in order
 
-1. Route EML, attachments, MBOX and Facebook imports through `ObjectStore`, and
-   encrypt `raw/` by moving it into the repository (schema-tolerant migration
-   with backfill verification).
-2. Implement password change (SQLCipher `rekey` plus content-key rewrap) and
-   inactivity auto-lock, then extend the MCP server to refuse when locked.
-3. Build the consolidation utility on the same repository, with preview,
-   verification and an explicit switch of the active archive.
-4. Only then start the workstation and intelligence work, and only after that
-   attempt a v2.5.0 release candidate with fresh platform qualification.
+1. Keyring-consented unlock and the desktop lock/unlock surface, so the
+   encryption that exists can actually be operated from the application.
+2. The v2.5 workstation: archive manager (storage and coverage panels, missing
+   or corrupt objects), the import centre, and the archive-creation wizard that
+   explains Reference versus Preserve.
+3. Historical-intelligence workflows: chronological reconstruction, hierarchical
+   synthesis, and saved derived research with model/provider/citation metadata.
+4. Correct the Facebook importer's filename and JSON-shape heuristics, and
+   separate authored posts from shares, reactions and system records.
+5. Measured benchmarks on synthetic archives at the scale the directives ask
+   for, then v2.5 packaging with clean-machine qualification on macOS, Linux and
+   Windows. Only after that is a release candidate defensible.
