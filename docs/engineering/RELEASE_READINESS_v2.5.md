@@ -101,8 +101,11 @@ preferences remain outside the boundary.
    wizard that explains Reference versus Preserve before a folder is created.
 3. Historical-intelligence workflows: chronological reconstruction, hierarchical
    synthesis, and saved derived research with model/provider/citation metadata.
-4. Correct the Facebook importer's filename and JSON-shape heuristics, and
-   separate authored posts from shares, reactions and system records.
+4. Separate authored posts from shared material and system-generated records in
+   the Facebook importer. The over-broad filename and shape heuristics are fixed
+   (`facebook-classification`); the authored-versus-shared distinction is still
+   **not implemented**, so a reshared link and an original status both arrive as
+   `post`.
 5. Measured benchmarks on synthetic archives at the scale the directives ask
    for, then v2.5 packaging with clean-machine qualification on macOS, Linux and
    Windows. Only after that is a release candidate defensible.
