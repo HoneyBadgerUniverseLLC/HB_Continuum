@@ -10,6 +10,13 @@ Nothing here should be read as a claim that v2.5 is complete.
 
 ## What was delivered in this change
 
+Two slices are described as delivered here: the managed-storage and security
+foundations (Phases 1–2, plus parts of 3 and 4), and the workstation/consolidation
+work that followed — multi-archive consolidation including execution into a new
+archive, the desktop archive manager, opt-in OS credential-store unlock, the
+idle-lock countdown, corrected Facebook file classification, and measured
+managed-store benchmarks. Every row below names the test file that proves it.
+
 ### Managed object storage (Phase 1) — complete
 
 `hb_engine/objects.py` and `hb_engine/objects_crypto.py`, with catalog schema 6
