@@ -122,3 +122,137 @@ def attachments_for(root, digest):
                  'size': row[3]} for row in rows]
     finally:
         store.close()
+
+
+MEDIA_SUFFIXES = frozenset({
+    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp', '.tif',
+    '.tiff', '.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mp3', '.m4a',
+    '.wav', '.ogg', '.opus', '.aac', '.flac'})
+EXPORT_SUFFIXES = frozenset({'.json', '.html', '.htm', '.csv', '.txt', '.xml'})
+ARCHIVE_SUFFIXES = frozenset({'.zip', '.tar', '.gz', '.tgz', '.7z', '.rar'})
+
+
+def kind_for(path):
+    """Classify a file for preservation when no importer claims it."""
+    suffix = Path(path).suffix.lower()
+    if suffix in MEDIA_SUFFIXES:
+        return 'media'
+    if suffix in EXPORT_SUFFIXES:
+        return 'export'
+    if suffix in ARCHIVE_SUFFIXES:
+        return 'export'
+    return 'other'
+
+
+def export_files(paths):
+    """Expand user-supplied paths to the files a preservation pass should copy.
+
+    Directories are walked without following symbolic links and without hidden
+    entries, matching the importers' own discovery rules.
+    """
+    found = []
+    problems = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        if path.is_symlink():
+            problems.append(f'{path}: symbolic links are not preserved')
+            continue
+        if path.is_file():
+            found.append(path)
+            continue
+        if not path.is_dir():
+            problems.append(f'{path}: not found')
+            continue
+        for child in sorted(path.rglob('*')):
+            if child.is_symlink():
+                problems.append(f'{child}: symbolic links are not preserved')
+                continue
+            if not child.is_file():
+                continue
+            relative = child.relative_to(path)
+            if any(part.startswith('.') for part in relative.parts):
+                continue
+            found.append(child)
+    return list(dict.fromkeys(found)), problems
+
+
+def preserve_tree(store, roots, *, origin='export', progress=None,
+                  cancel_event=None, max_bytes=None):
+    """Preserve every file under *roots* as an object, indexed or not.
+
+    This is what makes preservation coverage measurable against index
+    coverage: a photograph or an unsupported file is copied to the archive even
+    though no record is created for it.
+    """
+    files, problems = export_files(roots)
+    report = {'files': len(files), 'bytes': 0, 'preserved': 0, 'duplicates': 0,
+              'failed': 0, 'skipped': 0, 'problems': problems, 'errors': [],
+              'cancelled': False}
+    for index, path in enumerate(files, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            report['cancelled'] = True
+            break
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            report['failed'] += 1
+            report['errors'].append({'path': str(path),
+                                     'error': type(exc).__name__})
+            continue
+        report['bytes'] += size
+        try:
+            stored = store.put_path(path, kind=kind_for(path), origin=origin,
+                                    metadata={'preserved_by': origin},
+                                    cancel_event=cancel_event,
+                                    max_bytes=max_bytes)
+        except Exception as exc:
+            report['failed'] += 1
+            report['errors'].append({'path': str(path),
+                                     'error': type(exc).__name__,
+                                     'detail': str(exc)})
+            continue
+        if stored['deduplicated']:
+            report['duplicates'] += 1
+        else:
+            report['preserved'] += 1
+        if progress is not None:
+            progress(index, len(files), str(path))
+    return report
+
+
+def preserve_export_in_archive(root, paths, *, origin='export', progress=None,
+                               cancel_event=None):
+    """Preserve an export tree into this archive, or return ``None`` if disabled."""
+    if not enabled(root):
+        return None
+    from .encryption import objects_codec
+    from .objects import ObjectStore
+    store = ObjectStore(Path(root), codec=objects_codec(root))
+    try:
+        return preserve_tree(store, paths, origin=origin, progress=progress,
+                             cancel_event=cancel_event)
+    finally:
+        store.close()
+
+
+def coverage(root):
+    """Preservation coverage versus index coverage for this archive."""
+    from .encryption import objects_codec
+    from .objects import ObjectStore
+    store = ObjectStore(Path(root), codec=objects_codec(root))
+    try:
+        status = store.status()
+        indexed = store.db.execute(
+            "SELECT count(*) FROM object_sources WHERE record_id IS NOT NULL"
+        ).fetchone()[0]
+        preserved_only = store.db.execute(
+            'SELECT count(*) FROM object_sources WHERE record_id IS NULL'
+        ).fetchone()[0]
+        return {'objects': status['objects'],
+                'stored_bytes': status['stored_bytes'],
+                'associations': status['associations'],
+                'indexed_associations': indexed,
+                'preserved_only_associations': preserved_only,
+                'by_kind': status['by_kind']}
+    finally:
+        store.close()

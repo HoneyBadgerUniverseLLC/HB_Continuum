@@ -52,7 +52,7 @@ byte-identical content.
 | Phase scope | Status |
 | --- | --- |
 | Preserve mode for EML, attachments and MBOX | Implemented: `Archive.ingest` preserves the complete message and every decoded attachment; MBOX import goes through the same path (`EmailPreservationTests`). |
-| Preserve mode for Facebook and other social exports | **Not implemented.** |
+| Preserve mode for Facebook and other static export trees | Implemented: the whole tree the user names is preserved (JSON, media, opaque files), while indexing still covers only what the importer understands; `preserve.coverage()` reports both numbers (`SocialExportPreservationTests`). |
 | Raw `.eml` and externally referenced files encrypted | **Partially.** Preserved message/attachment objects are sealed; the `raw/<hash>.eml` compatibility copy is still plaintext. |
 | Password change (rekey + rewrap) | Implemented: `dispatch.py change-password` rekeys every SQLCipher database and rewraps the content key; a failure rekeys back to the old key and leaves the descriptor untouched (`PasswordRotationTests`). Preserved objects are never re-encrypted. |
 | Inactivity auto-lock (IPC) | Implemented: an unlocked encrypted archive locks itself after `auto_lock_minutes` idle and answers `ARCHIVE_LOCKED` until unlocked; unlock/status/ping are never blocked (`AutoLockTests`). |

@@ -511,14 +511,42 @@ def preview(paths, root=None):
             result['unsupported_records'] += estimated
     return result
 
-def import_files(paths, root, progress=None, cancel_event=None):
+def import_files(paths, root, progress=None, cancel_event=None, preserve=None):
     files = _expand(paths)
     catalog = Catalog(root)
     counts = {'files_discovered': len(files), 'files_imported': 0, 'files_skipped': 0,
               'files_unsupported': 0, 'records_encountered': 0, 'records_imported': 0,
               'records_duplicate': 0, 'records_unsupported': 0,
               'records_revised': 0, 'attachments_indexed': 0,
-              'parse_errors': 0, 'cancelled': False, 'warnings': []}
+              'parse_errors': 0, 'cancelled': False, 'warnings': [],
+              'preserve': False, 'objects_preserved': 0, 'objects_duplicate': 0,
+              'objects_failed': 0, 'preserved_files': 0, 'preserved_bytes': 0}
+    if preserve is None:
+        try:
+            from .preferences import load as _load_mode
+            preserve = _load_mode(root).get('storage_mode') == 'Preserve'
+        except (OSError, ValueError):
+            preserve = False
+    if preserve:
+        counts['preserve'] = True
+        try:
+            from . import preserve as preserve_module
+            report = preserve_module.preserve_export_in_archive(
+                root, paths, origin='facebook', cancel_event=cancel_event)
+            if report is not None:
+                counts['objects_preserved'] = report['preserved']
+                counts['objects_duplicate'] = report['duplicates']
+                counts['objects_failed'] = report['failed']
+                counts['preserved_files'] = report['files']
+                counts['preserved_bytes'] = report['bytes']
+                counts['warnings'].extend(report['problems'])
+                for item in report['errors'][:20]:
+                    counts['warnings'].append(
+                        f"{item['path']}: not preserved ({item['error']})")
+        except Exception as exc:
+            counts['warnings'].append(
+                'preservation is off: ' + type(exc).__name__ + ': ' + str(exc))
+            counts['preserve'] = False
     total = len(files)
     try:
         for done, path in enumerate(files, 1):

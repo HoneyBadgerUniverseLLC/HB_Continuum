@@ -611,3 +611,98 @@ class EmailPreservationTests(unittest.TestCase):
         with mock.patch.object(dispatch_module, 'Archive', lambda root: fake):
             self.assertEqual(dispatch_module.main(
                 ['--archive', str(self.root), 'objects', 'attachments', digest]), 0)
+
+
+class SocialExportPreservationTests(unittest.TestCase):
+    """Whole export trees are preserved, including files nothing indexes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / 'archive'
+        self.root.mkdir()
+        self.export = self.base / 'facebook-export'
+        (self.export / 'posts').mkdir(parents=True)
+        (self.export / 'media').mkdir(parents=True)
+        (self.export / 'posts' / 'your_posts.json').write_text(json.dumps({
+            'your_posts': [{'timestamp': 1700000000,
+                            'data': [{'post': 'Bought bullion'}]}]}))
+        (self.export / 'media' / 'photo.jpg').write_bytes(b'\xff\xd8\xff frozen photo')
+        (self.export / 'manifest.bin').write_bytes(b'opaque archival bytes')
+
+    def test_export_tree_is_preserved_including_unindexed_files(self):
+        from hb_engine.facebook import import_files
+        from hb_engine import preserve
+        result = import_files([str(self.export)], self.root)
+        self.assertTrue(result['preserve'])
+        self.assertEqual(result['records_imported'], 1)
+        self.assertGreaterEqual(result['objects_preserved'], 3)
+        self.assertEqual(result['objects_failed'], 0)
+        store = objects.ObjectStore(self.root)
+        try:
+            kinds = {row[0] for row in store.db.execute(
+                'SELECT DISTINCT kind FROM object_sources')}
+            self.assertEqual(kinds, {'export', 'media', 'other'})
+            coverage = preserve.coverage(self.root)
+            self.assertGreater(coverage['objects'], 0)
+            self.assertGreaterEqual(coverage['preserved_only_associations'], 2)
+        finally:
+            store.close()
+
+    def test_preserved_media_survives_deleting_the_export(self):
+        import shutil
+        from hb_engine.facebook import import_files
+        import_files([str(self.export)], self.root)
+        shutil.rmtree(self.export)
+        store = objects.ObjectStore(self.root)
+        try:
+            object_id = store.db.execute(
+                "SELECT object_id FROM object_sources WHERE original_name='photo.jpg'"
+            ).fetchone()[0]
+            self.assertEqual(store.read_bytes(object_id), b'\xff\xd8\xff frozen photo')
+        finally:
+            store.close()
+
+    def test_reference_mode_preserves_no_export_files(self):
+        from hb_engine.facebook import import_files
+        from hb_engine.preferences import load, save
+        prefs = load(self.root)
+        prefs['storage_mode'] = 'Reference'
+        save(self.root, prefs)
+        result = import_files([str(self.export)], self.root)
+        self.assertFalse(result['preserve'])
+        self.assertEqual(result['objects_preserved'], 0)
+        store = objects.ObjectStore(self.root)
+        try:
+            self.assertEqual(store.status()['objects'], 0)
+        finally:
+            store.close()
+
+    def test_coverage_reports_preserved_versus_indexed(self):
+        from hb_engine import preserve
+        store = objects.ObjectStore(self.root)
+        try:
+            indexed = self.export / 'posts' / 'your_posts.json'
+            store.put_path(indexed, kind='export', record_id='rec-1',
+                           source_type='facebook')
+            store.put_path(self.export / 'media' / 'photo.jpg', kind='media')
+        finally:
+            store.close()
+        coverage = preserve.coverage(self.root)
+        self.assertEqual(coverage['indexed_associations'], 1)
+        self.assertEqual(coverage['preserved_only_associations'], 1)
+
+    def test_hidden_files_and_symlinks_are_not_swept_up(self):
+        (self.export / '.hidden.json').write_text('{}')
+        (self.export / 'link.json').symlink_to(self.export / 'posts' / 'your_posts.json')
+        from hb_engine import preserve
+        store = objects.ObjectStore(self.root)
+        try:
+            report = preserve.preserve_tree(store, [self.export], origin='facebook')
+        finally:
+            store.close()
+        names = report['files']
+        self.assertEqual(names, 3)
+        self.assertTrue(any('symbolic links' in problem
+                            for problem in report['problems']))
