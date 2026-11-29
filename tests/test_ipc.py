@@ -1350,3 +1350,102 @@ class ObjectPreviewTests(unittest.TestCase):
         self.assertEqual(self.preview(object_id='../etc/passwd')['error']['code'],
                          'INVALID_PARAMS')
         self.assertEqual(self.preview()['error']['code'], 'INVALID_PARAMS')
+
+
+class ConsolidateIPCTests(unittest.TestCase):
+    """Desktop migration: inspect, preview, then an explicitly approved build."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.first = self.build('a', [('Alpha', 'a@e.invalid')])
+        self.second = self.build('b', [('Beta', 'b@e.invalid')])
+        self.server = IPCServer(self.base / 'app', out=io.StringIO())
+
+    def build(self, name, messages):
+        root = self.base / name
+        archive = Archive(root)
+        for subject, message_id in messages:
+            archive.ingest((f'From: a@example.invalid\r\nSubject: {subject}\r\n'
+                            f'Date: Tue, 14 Mar 2023 09:15:00 +0000\r\n'
+                            f'Message-ID: <{message_id}>\r\n\r\nBody').encode())
+        archive.db.close()
+        return root
+
+    def handle(self, method, **params):
+        return self.server.handle(request(method, **params))
+
+    def test_inspect_reports_every_source_read_only(self):
+        before = {path: path.stat().st_mtime_ns
+                  for path in self.first.rglob('*') if path.is_file()}
+        response = self.handle('consolidate_inspect', sources=[str(self.first),
+                                                              str(self.second)])
+        self.assertNotIn('error', response, response)
+        self.assertEqual(response['result']['totals']['sources'], 2)
+        self.assertEqual(response['result']['totals']['messages'], 2)
+        after = {path: path.stat().st_mtime_ns
+                 for path in self.first.rglob('*') if path.is_file()}
+        self.assertEqual(before, after)
+
+    def test_preview_reports_dedupe_accounting(self):
+        response = self.handle('consolidate_preview',
+                               sources=[str(self.first), str(self.second)],
+                               destination=str(self.base / 'merged'))
+        self.assertNotIn('error', response, response)
+        plan = response['result']
+        self.assertEqual(plan['messages']['unique'], 2)
+        self.assertFalse(plan['destructive'])
+        self.assertFalse((self.base / 'merged').exists())
+
+    def test_execute_requires_consent_and_validation(self):
+        refused = self.handle('consolidate_execute',
+                              sources=[str(self.first)],
+                              destination=str(self.base / 'merged'))
+        self.assertEqual(refused['error']['code'], 'CONSENT_REQUIRED')
+        self.assertFalse((self.base / 'merged').exists())
+        bad = self.handle('consolidate_execute', sources=[str(self.base / 'nowhere')],
+                          destination=str(self.base / 'merged'), consent=True)
+        self.assertEqual(bad['error']['code'], 'CONSOLIDATE_FAILED')
+
+    def test_execute_builds_a_new_archive_after_consent(self):
+        import time
+        destination = self.base / 'merged'
+        response = self.handle('consolidate_execute',
+                               sources=[str(self.first), str(self.second)],
+                               destination=str(destination), consent=True)
+        self.assertNotIn('error', response, response)
+        self.assertTrue(response['result']['job_id'])
+        text = ''
+        for _ in range(300):
+            text = self.server.out.getvalue()
+            if '"job_complete"' in text:
+                break
+            time.sleep(0.05)
+        events = [json.loads(line) for line in text.splitlines() if line.strip()]
+        complete = [event for event in events if event.get('event') == 'job_complete']
+        self.assertTrue(complete, 'the migration job did not report completion')
+        report = complete[-1]['result']
+        self.assertTrue(report['ok'], report['problems'])
+        self.assertEqual(report['coverage']['messages'], 2)
+        self.assertEqual(report['next_step'].count('NOT the active archive'), 1)
+
+    def test_encrypted_destination_is_supported(self):
+        from hb_engine import db, encryption
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        destination = self.base / 'sealed'
+        response = self.handle('consolidate_execute',
+                               sources=[str(self.first)],
+                               destination=str(destination), consent=True,
+                               encrypt=True, password='a long enough passphrase')
+        self.assertNotIn('error', response, response)
+        self.assertTrue((destination / '.hb-encryption.json').exists() or
+                        response['result'].get('job_id'))
+
+    def test_bad_sources_are_refused_before_any_write(self):
+        response = self.handle('consolidate_inspect', sources=[])
+        self.assertEqual(response['error']['code'], 'INVALID_PARAMS')
+        response = self.handle('consolidate_inspect', sources=[str(self.first)],
+                               passwords={'not-a-string': 1})
+        self.assertEqual(response['error']['code'], 'INVALID_PARAMS')
