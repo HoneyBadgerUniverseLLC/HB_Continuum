@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Serverless OAuth2 for IMAP using the RFC 8252 loopback flow.
 
 The user supplies their own desktop OAuth client ID. A short-lived server binds

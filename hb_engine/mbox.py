@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Streaming MBOX import with explicit, collision-free provenance.
 
 MBOX is a container, not a byte-preserving archive. A message extracted from an

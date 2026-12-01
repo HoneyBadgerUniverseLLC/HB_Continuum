@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Offline importer for user-obtained Facebook JSON exports.
 
 No scraping, no credentials, no unofficial APIs. The importer reads JSON the

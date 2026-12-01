@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Operating-system credential store access with no plaintext fallback.
 
 Two features use the OS keychain: OAuth refresh tokens for scheduled IMAP sync

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Transactional, user-initiated plaintext-to-encrypted archive migration.
 
 The original archive is never modified or deleted. Migration creates a

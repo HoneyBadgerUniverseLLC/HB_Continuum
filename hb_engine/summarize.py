@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Local, opt-in message and thread summarization via a loopback Ollama.
 
 Summaries are derived, replaceable information. They are never written to

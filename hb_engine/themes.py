@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Thematic exploration: how one topic evolved across an archive.
 
 This is the deterministic, model-free core of the "thematic exploration" and
