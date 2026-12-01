@@ -1,5 +1,7 @@
 # HB Continuum
 
+*Honey Badger Universe LLC*
+
 [![Security policy](https://img.shields.io/badge/security-policy-informational.svg)](SECURITY.md)
 
 **A local-first personal archive and historical research application.**
