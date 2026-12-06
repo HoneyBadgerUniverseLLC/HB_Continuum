@@ -435,3 +435,5 @@ Current and future distributions of this source tree are licensed under the
 is permitted under the license, including its source-distribution and copyleft
 requirements. Prior distributions released under MIT retain their original
 license rights.
+
+Part of the [Honey Badger Universe workshop](https://github.com/James-HoneyBadger/James-HoneyBadger#philosophy--open-source-commitment). Built for curiosity; shared for anyone interested.
