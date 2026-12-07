@@ -1449,6 +1449,11 @@ def main(argv=None):
                           'content_key_available':verified['content_key_available'],
                           'keychain_updated':remembered},indent=2))
         return 0
+    # Scheduled jobs must defer locked archives without password or keyring access.
+    if a.cmd=='schedule' and next((arg for arg in a.args if arg != '--allow-insecure-credential-fallback'), None) in ('tick','run'):
+        from . import schedule
+        schedule.main(['--archive',str(root),*a.args])
+        return 0
     if a.cmd not in ('serve','verify-backup','restore') and encryption.is_encrypted_archive(root):
         from . import keyring_unlock
         # A remembered password is used first; typing one is the fallback, not

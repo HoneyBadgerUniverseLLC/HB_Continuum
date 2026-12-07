@@ -56,7 +56,7 @@ python3 scripts/scheduler_smoke.py
 2. Open the archive in the native desktop application and select **Sync**.
    The legacy Tk interface calls this **Synchronization center**; it can also
    be opened directly with
-   `python3 schedule.py --archive ~/HB_Mail_Archive gui`.
+   `python3 dispatch.py --archive ~/HB_Mail_Archive schedule gui`.
 3. Create a profile for each provider. Enter its IMAP server, exact username
    (matching your prior manual import), and mailbox names separated by semicolons.
    Select an interval of 5–10080 minutes or a daily local time in HH:MM
@@ -64,7 +64,7 @@ python3 scripts/scheduler_smoke.py
 4. Select **Keychain setup**. In macOS Keychain Access, choose the login
    keychain and create a generic password item with the exact service and account
    shown. Use the provider's app-specific password where applicable.
-   The name is `HB Continuum IMAP <lowercase-host>`; the account is your exact
+   The current compatibility name is `HB Dispatch IMAP <lowercase-host>`; the account is your exact
    IMAP username. Never put passwords in command arguments or profile JSON.
 5. Select the profile and **Run now** to test the credentials. macOS may
    ask permission for the security utility to read that specific Keychain item.
@@ -88,8 +88,12 @@ python3 dispatch.py --archive ~/HB_Mail_Archive schedule uninstall
 ```
 
 `install` accepts `--interval minutes --every N` or `--interval daily --at HH:MM`.
-With no interval given it adopts the account's profile schedule, and otherwise
-defaults to daily. `schedule credential set` prompts for the password and
+With an account selected and no interval given, it adopts that profile's
+schedule. With neither specified, macOS checks due profiles once per minute;
+Linux and Windows default to daily polling (Windows at noon). For minute
+polling on Linux or Windows, use `schedule install --interval minutes --every 1`.
+For a weekly profile use `--minutes 10080`; the scheduler can either check
+for due profiles every minute or run every 10080 minutes. `schedule credential set` prompts for the password and
 writes it to the platform store; it is never echoed or stored in a file on
 macOS or when `keyring` is available.
 
@@ -109,19 +113,19 @@ redownloading them. Gmail All Mail does not preserve all label metadata.
 ## Command-line equivalent
 
 ```sh
-python3 schedule.py --archive ~/HB_Mail_Archive add work imap.example.com me@example.com --folder INBOX --minutes 30
-python3 schedule.py --archive ~/HB_Mail_Archive add personal imap.gmail.com me@gmail.com --folder '[Gmail]/All Mail' --daily 02:30
-python3 schedule.py --archive ~/HB_Mail_Archive pause personal
-python3 schedule.py --archive ~/HB_Mail_Archive run work
-python3 schedule.py --archive ~/HB_Mail_Archive status
-python3 schedule.py --archive ~/HB_Mail_Archive install
-python3 schedule.py --archive ~/HB_Mail_Archive resume personal
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule add work imap.example.com me@example.com --folder INBOX --minutes 30
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule add personal imap.gmail.com me@gmail.com --folder '[Gmail]/All Mail' --daily 02:30
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule pause personal
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule run work
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule status
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule install
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule resume personal
 ```
 
 CLI add creates an enabled profile, so pause it before saving credentials
 if the agent is already loaded. Manual run explicitly overrides pause.
 To stop future background synchronization, pause every profile or remove
-the LaunchAgent with `python3 schedule.py --archive ~/HB_Mail_Archive uninstall`.
+the LaunchAgent with `python3 dispatch.py --archive ~/HB_Mail_Archive schedule uninstall`.
 Removal may interrupt a running sync; it does not remove account profiles,
 credentials, original EML files, or database rows.
 
