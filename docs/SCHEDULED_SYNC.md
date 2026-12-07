@@ -89,7 +89,9 @@ python3 dispatch.py --archive ~/HB_Mail_Archive schedule uninstall
 
 `install` accepts `--interval minutes --every N` or `--interval daily --at HH:MM`.
 With an account selected and no interval given, it adopts that profile's
-schedule. With neither specified, it checks due profiles once per minute.
+schedule. With neither specified, macOS checks due profiles once per minute;
+Linux and Windows default to daily polling (Windows at noon). For minute
+polling on Linux or Windows, use `schedule install --interval minutes --every 1`.
 For a weekly profile use `--minutes 10080`; the scheduler can either check
 for due profiles every minute or run every 10080 minutes. `schedule credential set` prompts for the password and
 writes it to the platform store; it is never echoed or stored in a file on
