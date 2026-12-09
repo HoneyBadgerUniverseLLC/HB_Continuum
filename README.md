@@ -1,5 +1,9 @@
 # HB Continuum
 
+![HB Continuum](hb-classic-banner.svg)
+
+*Honey Badger Universe LLC*
+
 [![Security policy](https://img.shields.io/badge/security-policy-informational.svg)](SECURITY.md)
 
 **A local-first personal archive and historical research application.**
@@ -20,7 +24,7 @@ maintained responsibly.
 Downloads are the intended path for most people: no Python, Node or Rust
 required.
 
-1. Open the [releases page](https://github.com/James-HoneyBadger/HB_Continuum/releases)
+1. Open the [releases page](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases)
    and pick a bundle for your machine. The v2.0.0 release published:
    - **Linux x86_64 / arm64**: `.AppImage` and `.deb`
    - **Windows x86_64**: `.msi` and `.exe`
@@ -55,7 +59,7 @@ system will ask you to confirm them.
 
 ## Status
 
-**Current release: [v2.0.0](https://github.com/James-HoneyBadger/HB_Continuum/releases/tag/v2.0.0).**
+**Current release: [v2.0.0](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.0.0).**
 
 The v2.0.0 line adds cross-source entity resolution, thread and story
 reconstruction, unbounded keyset timelines, structured dossiers with
@@ -78,7 +82,7 @@ The default branch `main` carries the released implementation, and the
 `v1.1.0` tag identifies it:
 
 ```sh
-git clone https://github.com/James-HoneyBadger/HB_Continuum.git
+git clone https://github.com/HoneyBadgerUniverseLLC/HB_Continuum.git
 cd HB_Continuum
 python3 dispatch.py --version
 ```
@@ -437,3 +441,7 @@ requirements. Prior distributions released under MIT retain their original
 license rights.
 
 Part of the [Honey Badger Universe workshop](https://github.com/James-HoneyBadger/James-HoneyBadger#philosophy--open-source-commitment). Built for curiosity; shared for anyone interested.
+
+## Maintainer guidance
+
+[Security baseline](HBSS.md) | [Community conduct](CODE_OF_CONDUCT.md) | [Shared style](https://github.com/HoneyBadgerUniverseLLC/.github/blob/main/STYLE-STANDARD.md) | [HBCI](https://github.com/HoneyBadgerUniverseLLC/.github/blob/main/HBCI.md).

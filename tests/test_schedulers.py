@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Honey Badger Universe
-import configparser, io, json, os, sys, tempfile, unittest
+import configparser, io, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from hb_engine.schedulers import (LaunchdScheduler, SystemdScheduler, SchtasksScheduler,
@@ -376,6 +376,19 @@ class FactoryTests(unittest.TestCase):
         parts=sync_command(FAKE_ROOT,'work')
         self.assertEqual(parts[-2:],['run','work'])
         self.assertNotIn(PASSWORD,' '.join(parts))
+
+    def test_generated_command_runs_outside_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'archive with spaces'
+            result = subprocess.run(sync_command(root), cwd=tmp,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {})
+
+    def test_frozen_command_uses_engine_entrypoint(self):
+        with mock.patch.object(sys, 'frozen', True, create=True):
+            self.assertEqual(sync_command(FAKE_ROOT),
+                [sys.executable, '--archive', str(FAKE_ROOT.resolve()), 'schedule', 'tick'])
 
     def test_archive_id_is_stable(self):
         self.assertEqual(archive_id(FAKE_ROOT),archive_id(FAKE_ROOT))

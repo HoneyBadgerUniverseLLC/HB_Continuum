@@ -1,9 +1,17 @@
-# Honey Badger Universe security baseline
+# Honey Badger security baseline
 
-This project adopts [HBSS 1.0](https://github.com/James-HoneyBadger/James-HoneyBadger/blob/main/SECURITY-STANDARD.md)
-as its engineering baseline. This reference is not a certification or a
-claim that every control has passed.
+This repository adopts [HBSS 1.0](https://github.com/James-HoneyBadger/James-HoneyBadger/blob/main/SECURITY-STANDARD.md) as a prospective engineering standard, not a security certification.
 
-Apply the controls to the project's actual trust boundaries and risks.
-Record test results and unresolved gaps before release. Preserve existing
-stronger controls, license terms and upstream security procedures.
+**Initial review tier:** 3 (reassess as capabilities change).
+
+## Project review focus
+
+Qualify encryption of database and objects, credentials, export/cache boundaries, backups and MCP authorization against existing security documentation.
+
+## Development and release
+
+- Follow applicable HBSS controls when changing functionality.
+- Preserve existing stronger controls and project-specific security policies.
+- Record test and scanner evidence, unresolved risks and unavailable checks before release.
+- Do not publish secrets, sensitive findings or unverified security claims.
+- Maintainer approval is required for release; this document does not assert qualification.
