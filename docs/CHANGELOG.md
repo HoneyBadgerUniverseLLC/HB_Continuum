@@ -1,3 +1,20 @@
+## v2.6.0 — Archive and desktop refinement
+
+- Include catalog-referenced managed objects in backups and check their completeness on verification and restore.
+- Route first-run imports through unified intake and wait for completion; improve synchronization job tracking.
+- Improve engine shutdown, cancellation and pending request handling.
+- Keep the desktop closed when encryption status is unknown and refresh the lock countdown after unlock.
+- Increase the base interface font size and show the active archive path.
+- Close archive database connections at their ownership boundary.
+- Include the v2.5.1 scheduler maintenance changes.
+
+## v2.5.1 — Scheduled synchronization maintenance
+
+- Correct source and frozen scheduler CLI entrypoints.
+- Defer locked encrypted archives without prompting or consulting remembered passwords.
+- Clarify platform-specific polling defaults.
+- Add regression coverage for unattended synchronization.
+
 ## v2.5.0 — The Continuum Singularity (release candidate)
 
 Managed object store with Preserve mode; chunked AES-256-GCM object encryption and

@@ -15,6 +15,11 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 
+# Bound the completed-job history kept for cancel/lock lookups.
+MAX_JOB_HISTORY = 64
+# Grace period for cancelled jobs to finish before the engine process exits.
+SHUTDOWN_JOIN_SECONDS = 5
+
 # Methods that only report state. They are answered while the archive is locked
 # and, just as importantly, they do not count as user activity, so polling them
 # cannot hold an idle archive open.
@@ -1979,7 +1984,14 @@ class IPCServer:
         """Run work(cancel_event) on a daemon thread; emit job_complete/job_error."""
         job_id = uuid.uuid4().hex
         cancel_event = threading.Event()
-        job = {'id': job_id, 'cancel_event': cancel_event, 'done': False}
+        job = {'id': job_id, 'cancel_event': cancel_event, 'done': False,
+               'thread': None}
+        # Bound the completed-job history so a long-running desktop session
+        # cannot grow `_jobs` without limit; only finished jobs are evicted.
+        done_jobs = [job_id for job_id, job in self._jobs.items() if job['done']]
+        excess = len(self._jobs) + 1 - MAX_JOB_HISTORY
+        for old_job_id in done_jobs[:max(0, excess)]:
+            del self._jobs[old_job_id]
         self._jobs[job_id] = job
 
         def runner():
@@ -1994,7 +2006,8 @@ class IPCServer:
             finally:
                 job['done'] = True
 
-        threading.Thread(target=runner, daemon=True).start()
+        job['thread'] = threading.Thread(target=runner, daemon=True)
+        job['thread'].start()
         return {'job_id': job_id, 'status': 'started'}
 
     def _start_summarize(self, params):
@@ -2719,8 +2732,23 @@ class IPCServer:
             return _error(request_id, 'INTERNAL_ERROR', type(exc).__name__ + ': ' + str(exc))
 
     def _shutdown(self):
-        for job in self._jobs.values():
+        """Cancel active jobs and give them a bounded chance to finish.
+
+        The shell may still kill the process after its own grace period; this
+        wait is what lets a cancellation complete a checkpoint, a database
+        transaction or a file copy before the process goes away.
+        """
+        active = [job for job in self._jobs.values() if not job['done']]
+        for job in active:
             job['cancel_event'].set()
+        deadline = _monotonic() + SHUTDOWN_JOIN_SECONDS
+        for job in active:
+            thread = job.get('thread')
+            if thread is None or not thread.is_alive():
+                continue
+            remaining = deadline - _monotonic()
+            if remaining > 0:
+                thread.join(remaining)
 
     def serve(self):
         for line in sys.stdin:

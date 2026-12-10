@@ -714,6 +714,29 @@ class IPCServerTests(unittest.TestCase):
         self.assertEqual(self.server.handle(request('cancel',job_id=job_id))['result']['status'],'cancelling')
         self.assertEqual(self.server.handle(request('cancel',job_id='missing'))['error']['code'],'UNKNOWN_JOB')
 
+    def test_completed_job_history_is_bounded(self):
+        import threading
+        from hb_engine.ipc import MAX_JOB_HISTORY
+        for index in range(MAX_JOB_HISTORY + 10):
+            self.server._jobs[f'old-{index}'] = {
+                'id': f'old-{index}', 'cancel_event': threading.Event(),
+                'done': True, 'thread': None}
+        self.server._start_job(lambda job_id, cancel_event: None)
+        self.assertLessEqual(len(self.server._jobs), MAX_JOB_HISTORY)
+
+    def test_shutdown_cancels_and_joins_active_jobs(self):
+        state = {'cancelled': False}
+        def slow_work(job_id, cancel_event):
+            while not cancel_event.is_set():
+                time.sleep(0.005)
+            state['cancelled'] = True
+            return {'cancelled': True}
+        job_id = self.server._start_job(slow_work)['job_id']
+        self.server._shutdown()
+        self.assertTrue(state['cancelled'])
+        self.assertTrue(self.server._jobs[job_id]['done'])
+        self.assertFalse(self.server._jobs[job_id]['thread'].is_alive())
+
     def finish_job(self, job_id):
         # Windows runners under load can take several seconds to schedule the
         # worker thread; wait on wall-clock time, not a fixed iteration count.

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Honey Badger Universe
-import hashlib, json, os, tempfile, unittest
+import hashlib, json, os, shutil, tempfile, unittest
 from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
@@ -262,6 +262,75 @@ class HardeningTests(unittest.TestCase):
         snapshot=self.root/'snap'; backup(self.a.root,snapshot)
         self.symlink(snapshot/'bad',self.root)
         with self.assertRaises(ValueError): validate_snapshot(snapshot)
+
+    def test_backup_and_restore_include_preserved_objects(self):
+        from hb_engine import intake
+        from hb_engine.objects import ObjectStore
+        source=self.root/'fictional.txt'
+        source.write_text('fictional preserved document\n')
+        report=intake.run([str(source)],self.a.root,storage_mode='Preserve')
+        self.assertEqual(report['totals']['preserved_objects'],1)
+        snapshot=self.root/'snapshot'; restored=self.root/'restored'
+        self.assertTrue(backup(self.a.root,snapshot)['verified'])
+        self.assertTrue((snapshot/'objects').is_dir())
+        self.assertTrue(restore(snapshot,restored)['verified'])
+        store=ObjectStore(restored)
+        try:
+            ids=[row[0] for row in store.db.execute('SELECT object_id FROM objects')]
+            self.assertEqual(len(ids),1)
+            self.assertEqual(store.read_bytes(ids[0]),source.read_bytes())
+        finally:
+            store.close()
+
+    def test_legacy_v1_snapshot_missing_objects_is_incomplete(self):
+        from hb_engine import intake
+        source=self.root/'fictional.txt'
+        source.write_text('fictional preserved document\n')
+        intake.run([str(source)],self.a.root,storage_mode='Preserve')
+        snapshot=self.root/'snapshot'
+        self.assertTrue(backup(self.a.root,snapshot)['verified'])
+        manifest=json.loads((snapshot/'backup-manifest.json').read_text())
+        legacy_files={name:recorded for name,recorded in manifest['files'].items()
+                      if not name.startswith('objects/')}
+        shutil.rmtree(snapshot/'objects')
+        (snapshot/'backup-manifest.json').write_text(
+            json.dumps({'version':1,'files':legacy_files},indent=2))
+        with self.assertRaisesRegex(ValueError,'incomplete'):
+            validate_snapshot(snapshot)
+
+    def test_snapshot_rejects_tampered_object_content(self):
+        from hb_engine import intake
+        source=self.root/'fictional.txt'
+        source.write_text('fictional preserved document\n')
+        intake.run([str(source)],self.a.root,storage_mode='Preserve')
+        snapshot=self.root/'snapshot'
+        self.assertTrue(backup(self.a.root,snapshot)['verified'])
+        blobs=[p for p in (snapshot/'objects').rglob('*') if p.is_file()]
+        self.assertEqual(len(blobs),1)
+        blob=blobs[0]
+        blob.write_bytes(b'X'*blob.stat().st_size)
+        manifest=json.loads((snapshot/'backup-manifest.json').read_text())
+        rel=blob.relative_to(snapshot).as_posix()
+        manifest['files'][rel]=hashlib.sha256(blob.read_bytes()).hexdigest()
+        (snapshot/'backup-manifest.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError,'Managed object'):
+            validate_snapshot(snapshot)
+
+    def test_backup_excludes_staging_and_orphaned_objects(self):
+        from hb_engine import intake
+        source=self.root/'fictional.txt'
+        source.write_text('fictional preserved document\n')
+        intake.run([str(source)],self.a.root,storage_mode='Preserve')
+        objects=self.a.root/'objects'
+        (objects/'.staging').mkdir(exist_ok=True)
+        (objects/'.staging'/'.part-deadbeef').write_bytes(b'partial')
+        (objects/'aa'/'bb').mkdir(parents=True,exist_ok=True)
+        (objects/'aa'/'bb'/('0'*64)).write_bytes(b'orphan blob')
+        snapshot=self.root/'snapshot'
+        self.assertTrue(backup(self.a.root,snapshot)['verified'])
+        self.assertFalse((snapshot/'objects'/'.staging').exists())
+        self.assertFalse((snapshot/'objects'/'aa').exists())
+        self.assertTrue(validate_snapshot(snapshot)['verified'])
 
 if __name__=='__main__':
     unittest.main()

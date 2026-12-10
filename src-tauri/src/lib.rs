@@ -148,6 +148,14 @@ fn spawn_engine(app: &tauri::AppHandle, archive: &str) -> Result<Engine, String>
                 Err(_) => break,
             }
         }
+        // The engine closed stdout or exited: fail every request still waiting
+        // on it rather than leaving callers blocked until their timeout.
+        let mut pending = pending_reader.lock().expect("pending lock");
+        for (_, tx) in pending.drain() {
+            let _ = tx.send(json!({
+                "error": {"code": "ENGINE_EXITED", "message": "the engine process exited"}
+            }));
+        }
     });
     Ok(Engine { child, stdin, pending })
 }
@@ -173,7 +181,10 @@ fn call(state: &AppState, method: &str, params: Value) -> Result<Value, String> 
         "params": params,
     })
     .to_string();
-    writeln!(engine.stdin, "{line}").map_err(|e| format!("engine write failed: {e}"))?;
+    if let Err(e) = writeln!(engine.stdin, "{line}") {
+        engine.pending.lock().expect("pending lock").remove(&id);
+        return Err(format!("engine write failed: {e}"));
+    }
     drop(guard);
 
     let value = rx
@@ -1055,7 +1066,22 @@ fn stop_engine(state: &AppState) {
             "{}",
             json!({"protocol_version": 1, "request_id": "shutdown", "method": "shutdown", "params": {}})
         );
-        let _ = engine.child.kill();
+        // Give the engine a bounded chance to cancel active jobs, flush
+        // checkpoints and exit cleanly. Kill only as an emergency fallback.
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        loop {
+            match engine.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => break,
+            }
+        }
+        if let Ok(None) = engine.child.try_wait() {
+            let _ = engine.child.kill();
+            let _ = engine.child.wait();
+        }
     }
 }
 

@@ -294,7 +294,8 @@ class ExecuteTests(ArchiveBuilder):
         destination = self.base / 'merged'
         report = consolidate.execute([first], destination, approve=self.approve)
         self.assertTrue(report['ok'], report['problems'])
-        research = Research(Archive(destination))
+        archive = Archive(destination)
+        research = Research(archive)
         try:
             entries = research.journal_list()
             self.assertEqual([entry['title'] for entry in entries], ['Only note'])
@@ -307,6 +308,7 @@ class ExecuteTests(ArchiveBuilder):
             self.assertEqual(str(items[0]['record_id']), str(entries[0]['id']))
         finally:
             research.close()
+            archive.close()
 
     def test_execute_keeps_same_named_dossiers_apart(self):
         first = self.build('a', [('Alpha', 'a@e.invalid')])
@@ -317,7 +319,8 @@ class ExecuteTests(ArchiveBuilder):
         report = consolidate.execute([first, second], destination, approve=self.approve)
         self.assertTrue(report['ok'], report['problems'])
         from hb_engine import dossier as dossier_module
-        research = Research(Archive(destination))
+        archive = Archive(destination)
+        research = Research(archive)
         try:
             names = [item['name'] for item in dossier_module.list_dossiers(research.db)]
             self.assertEqual(len(names), 2, names)
@@ -327,6 +330,7 @@ class ExecuteTests(ArchiveBuilder):
             self.assertEqual(sorted(entries), ['Note A', 'Note B'])
         finally:
             research.close()
+            archive.close()
 
     def test_execute_resumes_an_interrupted_migration_without_duplicating(self):
         first = self.build('a', [('Alpha', 'a@e.invalid'), ('Bravo', 'b@e.invalid')])
