@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import OverviewView from "./components/OverviewView.vue";
@@ -63,7 +63,7 @@ const tabs = [
   "Preferences",
 ] as const;
 const tab = ref<(typeof tabs)[number]>("Overview");
-const { busy: jobBusy, progress: jobProgress, start: startJob } = useEngineJob();
+const { busy: jobBusy, progress: jobProgress, start: startJob, clearSensitiveState } = useEngineJob();
 const tabHelp: Record<(typeof tabs)[number], string> = {
   Overview: "Archive summary and coverage",
   Archive: "Archive location, encryption, storage and integrity",
@@ -106,6 +106,10 @@ const working = ref(false);
 const archiveExists = ref<boolean | null>(null);
 /** True once encryption_status has answered; false while it is unknown or failed. */
 const encryptionKnown = ref(false);
+watch(() => archiveExists.value === true && encryptionKnown.value &&
+  (!encryption.value.encrypted || encryption.value.unlocked), (open) => {
+  if (!open) clearSensitiveState();
+}, { flush: "sync" });
 /** First launch shows the guided setup; Settings can reopen it. */
 const showWizard = ref(true);
 const boundaryAck = ref(false);
@@ -226,6 +230,7 @@ async function applyArchive() {
     return;
   }
   error.value = "";
+  clearSensitiveState();
   archiveGeneration += 1;
   boundaryAck.value = false;
   boundaryAckError.value = "";
