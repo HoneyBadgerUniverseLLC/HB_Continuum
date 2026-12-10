@@ -437,6 +437,10 @@ def run(paths, root, *, progress=None, cancel_event=None, storage_mode=None):
                 group['messages'] += outcome['imported']
                 group['duplicates'] += outcome['existing']
                 group['errors'].extend(outcome['errors'][:50])
+                if outcome.get('cancelled'):
+                    report['cancelled'] = True
+                    tick('mbox', str(path), 'cancelled')
+                    break
                 tick('mbox', str(path), 'imported')
         finally:
             archive.db.close()
@@ -467,7 +471,14 @@ def run(paths, root, *, progress=None, cancel_event=None, storage_mode=None):
         totals['unsupported'] += group['unsupported']
         totals['preserved_objects'] += counts['objects_preserved']
         report['groups']['facebook'] = group
-        tick('facebook', str(root), 'imported')
+        if counts.get('parse_errors'):
+            group['errors'].append(f"Facebook parse errors: {counts['parse_errors']}")
+        if counts.get('objects_failed') or (preserve and not counts.get('preserve')):
+            group['errors'].append('Facebook preservation incomplete; review warnings')
+        totals['errors'].extend(group['errors'])
+        if counts.get('cancelled'):
+            report['cancelled'] = True
+        tick('facebook', str(root), 'cancelled' if report['cancelled'] else 'imported')
 
     if groups['documents'] and not report['cancelled']:
         from . import documents
@@ -489,7 +500,10 @@ def run(paths, root, *, progress=None, cancel_event=None, storage_mode=None):
         totals['unsupported'] += counts['files_unsupported']
         totals['preserved_objects'] += counts['objects_preserved']
         report['groups']['documents'] = group
-        tick('documents', str(root), 'imported')
+        totals['errors'].extend(group['errors'])
+        if counts.get('cancelled'):
+            report['cancelled'] = True
+        tick('documents', str(root), 'cancelled' if report['cancelled'] else 'imported')
 
     if groups['structured'] and not report['cancelled']:
         from . import importers
@@ -508,6 +522,7 @@ def run(paths, root, *, progress=None, cancel_event=None, storage_mode=None):
             tick('structured', str(path), 'imported')
         totals['files'] += group['files']
         totals['indexed_records'] += group['records']
+        totals['errors'].extend(group['errors'])
         report['groups']['structured'] = group
 
     totals['unsupported'] += survey_report['unsupported_count']
@@ -517,6 +532,8 @@ def run(paths, root, *, progress=None, cancel_event=None, storage_mode=None):
     if before is not None and after is not None:
         totals['preserved_objects'] = max(0, after - before)
     report['totals'] = totals
+    if cancel_event is not None and cancel_event.is_set():
+        report['cancelled'] = True
     if report['cancelled']:
         report['status'] = 'cancelled'
     elif totals['errors']:
