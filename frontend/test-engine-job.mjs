@@ -84,3 +84,31 @@ test("more than fifty early tokens are retained before the start response", asyn
   assert.equal((await h.job.start("verify_job")).result, 42);
   assert.equal(h.job.streamed.value, "x".repeat(200));
 });
+
+
+test("closing a workspace clears streamed plaintext and suppresses late tokens", async () => {
+  const h = harness();
+  const result = h.job.start("verify_job");
+  await new Promise(resolve => setImmediate(resolve));
+  h.emit({ event: "token", job_id: "job", engine_generation: "engine", text: "secret" });
+  assert.equal(h.job.streamed.value, "secret");
+  h.job.clearSensitiveState();
+  h.emit({ event: "token", job_id: "job", engine_generation: "engine", text: "late secret" });
+  assert.equal(h.job.streamed.value, "");
+  h.emit({ event: "job_complete", job_id: "job", engine_generation: "engine", result: 42 });
+  await result;
+  h.job.clearSensitiveState();
+  assert.equal(h.job.streamed.value, "");
+});
+test("locking before a start reply also discards buffered plaintext", async () => {
+  const h = harness();
+  h.setInvoke(async () => {
+    h.emit({ event: "token", job_id: "job", engine_generation: "engine", text: "secret" });
+    h.job.clearSensitiveState();
+    h.emit({ event: "token", job_id: "job", engine_generation: "engine", text: "late secret" });
+    h.emit({ event: "job_complete", job_id: "job", engine_generation: "engine", result: 42 });
+    return { job_id: "job", engine_generation: "engine" };
+  });
+  assert.equal((await h.job.start("verify_job")).result, 42);
+  assert.equal(h.job.streamed.value, "");
+});
