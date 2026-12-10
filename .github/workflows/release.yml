@@ -168,7 +168,7 @@ jobs:
           done < <(find downloaded -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' -o -name '*.zip' -o -name '*.tar.gz' \) -print0)
           cd release-candidate
           test "$(find . -maxdepth 1 -type f | wc -l)" -ge 11
-          find . -maxdepth 1 -type f -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\0' | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           printf '%s\n' "$SOURCE_COMMIT" > SOURCE_COMMIT.txt
       - uses: actions/upload-artifact@v4
