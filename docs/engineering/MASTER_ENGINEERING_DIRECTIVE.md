@@ -4,7 +4,7 @@
 
 Repository: James-HoneyBadger/HB_Continuum
 
-Project ecosystem: Honey Badger Universe
+Project ecosystem: Honey Badger Universe LLC
 
 ## 1. YOUR ROLE AND AUTHORITY
 
@@ -2274,7 +2274,7 @@ Build optional local intelligence.
 
 Build something that enables people to explore decades of documented history while retaining ownership and control of that history.
 
-Preserve the principles of the Honey Badger Universe.
+Preserve the principles of the Honey Badger Universe LLC.
 
 The software should be free to use, inspect, understand, modify and extend under its applicable license.
 

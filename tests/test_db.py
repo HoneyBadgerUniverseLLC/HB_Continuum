@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Database connection service: plaintext default and optional SQLCipher."""
 import os
 import sqlite3

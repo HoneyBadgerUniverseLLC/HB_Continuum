@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Real-process tests for the cross-platform archive write lock."""
 import os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path

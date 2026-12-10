@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Demonstrate practical research over a small fictional multi-year archive.
 
 The archive is created in a temporary directory unless --keep is used. It

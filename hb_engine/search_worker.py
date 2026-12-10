@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Background search for the Tk workstation. No widgets are touched off-thread."""
 import queue, sqlite3, threading, time
 from pathlib import Path

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Structured personal-log importer for normalised JSONL and CSV files.
 
 The file must declare its own mapping so nothing is guessed: a JSONL header

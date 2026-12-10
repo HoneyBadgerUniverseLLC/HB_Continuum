@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """The synthetic benchmark harness itself is deterministic and safe."""
 import sys, tempfile, unittest
 from pathlib import Path

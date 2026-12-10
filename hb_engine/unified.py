@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Unified search across email and source-independent records.
 
 Source-specific indexes rank their own matches (FTS5 bm25); the ranked lists

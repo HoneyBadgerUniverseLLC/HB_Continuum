@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Nested boolean search with explicit set semantics.
 
 The advanced builder sends a tree of groups (`and`, `or`, `not`) and rules

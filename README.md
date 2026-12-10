@@ -5,7 +5,7 @@
 **A local-first personal archive and historical research application.**
 
 HB Continuum is an independent, open-source hobby project developed as part of
-the Honey Badger Universe. It helps an individual preserve and explore their
+the Honey Badger Universe LLC. It helps an individual preserve and explore their
 own documented history without depending entirely on external service
 providers.
 
@@ -428,7 +428,7 @@ development are welcome.
 
 ## License
 
-Copyright (c) 2026 Honey Badger Universe.
+Copyright (c) 2026 Honey Badger Universe LLC.
 
 Current and future distributions of this source tree are licensed under the
 [GNU General Public License version 3](LICENSE) (GPL-3.0-only). Commercial use
