@@ -418,6 +418,16 @@ class Archive:
         return [sha for (sha,) in self.db.execute('SELECT DISTINCT sha256 FROM attachments')
                 if not (p:=self.root/'attachments'/sha[:2]/sha).is_file()
                 or hashlib.sha256(p.read_bytes()).hexdigest()!=sha]
+    def check(self, full=False):
+        """Run SQLite integrity and foreign-key checks, returning any problems.
+
+        quick_check is the default because it is fast on large archives; full=True
+        runs the exhaustive integrity_check instead. A healthy archive returns [].
+        """
+        pragma='integrity_check' if full else 'quick_check'
+        problems=[str(row[0]) for row in self.db.execute(f'PRAGMA {pragma}') if row[0]!='ok']
+        problems.extend(f'foreign key violation: {row}' for row in self.db.execute('PRAGMA foreign_key_check'))
+        return problems
     def _require_message(self, digest):
         """Validate a message hash and confirm the message is known to the archive."""
         if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
@@ -680,7 +690,7 @@ class Archive:
 def main():
     import getpass
     p=argparse.ArgumentParser(); p.add_argument('--archive',default='~/.hb-dispatch'); p.add_argument('--version',action='version',version=f'%(prog)s {__version__}'); sub=p.add_subparsers(dest='cmd',required=True)
-    q=sub.add_parser('import'); q.add_argument('files',nargs='+'); q=sub.add_parser('search'); q.add_argument('query',nargs='?',default=''); q.add_argument('--sender'); q.add_argument('--recipient'); q.add_argument('--attachment'); q.add_argument('--after'); q.add_argument('--before'); q.add_argument('--limit',default=100);  sub.add_parser('verify'); sub.add_parser('reindex'); q=sub.add_parser('failures'); q.add_argument('--limit',default=500); q=sub.add_parser('duplicates'); q.add_argument('--limit',default=500); q=sub.add_parser('provenance'); q.add_argument('hash'); q=sub.add_parser('log'); q.add_argument('--limit',default=100); q=sub.add_parser('attachments'); q.add_argument('hash'); q=sub.add_parser('attachment'); q.add_argument('sha256'); q.add_argument('destination'); sub.add_parser('verify-attachments'); q=sub.add_parser('export'); q.add_argument('destination'); q.add_argument('hashes',nargs='+'); q=sub.add_parser('export-mbox'); q.add_argument('destination'); q.add_argument('hashes',nargs='+'); q=sub.add_parser('interchange'); q.add_argument('destination'); q.add_argument('--since'); q.add_argument('--limit'); q=sub.add_parser('sync'); q.add_argument('host'); q.add_argument('user'); q.add_argument('--folder',action='append'); q=sub.add_parser('folders'); q.add_argument('host'); q.add_argument('user'); sub.add_parser('gui')
+    q=sub.add_parser('import'); q.add_argument('files',nargs='+'); q=sub.add_parser('search'); q.add_argument('query',nargs='?',default=''); q.add_argument('--sender'); q.add_argument('--recipient'); q.add_argument('--attachment'); q.add_argument('--after'); q.add_argument('--before'); q.add_argument('--limit',default=100);  sub.add_parser('verify'); q=sub.add_parser('check'); q.add_argument('--full',action='store_true'); sub.add_parser('reindex'); q=sub.add_parser('failures'); q.add_argument('--limit',default=500); q=sub.add_parser('duplicates'); q.add_argument('--limit',default=500); q=sub.add_parser('provenance'); q.add_argument('hash'); q=sub.add_parser('log'); q.add_argument('--limit',default=100); q=sub.add_parser('attachments'); q.add_argument('hash'); q=sub.add_parser('attachment'); q.add_argument('sha256'); q.add_argument('destination'); sub.add_parser('verify-attachments'); q=sub.add_parser('export'); q.add_argument('destination'); q.add_argument('hashes',nargs='+'); q=sub.add_parser('export-mbox'); q.add_argument('destination'); q.add_argument('hashes',nargs='+'); q=sub.add_parser('interchange'); q.add_argument('destination'); q.add_argument('--since'); q.add_argument('--limit'); q=sub.add_parser('sync'); q.add_argument('host'); q.add_argument('user'); q.add_argument('--folder',action='append'); q=sub.add_parser('folders'); q.add_argument('host'); q.add_argument('user'); sub.add_parser('gui')
     a=p.parse_args(); ar=Archive(a.archive)
     try: return _run_command(ar,a)
     finally: ar.db.close()
@@ -701,6 +711,8 @@ def _run_command(ar, a):
                                                   before=a.before,recipient=a.recipient,attachment=a.attachment),indent=2))
     elif a.cmd=='verify':
         bad=ar.verify(); print(json.dumps(bad)); return int(bool(bad))
+    elif a.cmd=='check':
+        problems=ar.check(a.full); print(json.dumps(problems)); return int(bool(problems))
     elif a.cmd=='reindex': print(ar.reindex())
     elif a.cmd=='attachments': print(json.dumps(ar.attachments(a.hash),indent=2))
     elif a.cmd=='attachment':

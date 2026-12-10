@@ -593,6 +593,27 @@ class Tests(unittest.TestCase):
         self.assertEqual([r['sha256'] for r in document['messages']],[h])
         self.assertEqual(document['messages'][0]['origins'][0]['folder'],'INBOX')
         self.assertRaises(FileExistsError,self.a.export_mbox,[h],dest)
+    def test_database_check_reports_clean_and_violations(self):
+        self.a.ingest(RAW,('imap|user','INBOX','1','7'))
+        self.assertEqual(self.a.check(),[])
+        self.assertEqual(self.a.check(full=True),[])
+        self.a.db.execute('PRAGMA foreign_keys=OFF')
+        self.a.db.execute('INSERT INTO origins(account,folder,validity,uid,hash) VALUES(?,?,?,?,?)',('a','f','1','2','0'*64))
+        self.a.db.commit()
+        problems=self.a.check()
+        self.assertEqual(len(problems),1)
+        self.assertIn('foreign key violation',problems[0])
+        self.assertIn('origins',problems[0])
+    def test_check_command_exit_status_reflects_findings(self):
+        self.a.db.execute('PRAGMA foreign_keys=OFF')
+        self.a.db.execute('INSERT INTO origins(account,folder,validity,uid,hash) VALUES(?,?,?,?,?)',('a','f','1','2','0'*64))
+        self.a.db.commit()
+        self.a.db.close()
+        out=io.StringIO()
+        with mock.patch('sys.argv',['dispatch.py','--archive',str(self.a.root),'check']), contextlib.redirect_stdout(out):
+            self.assertEqual(main(),1)
+        self.assertIn('foreign key violation',out.getvalue())
+        self.a.db=sqlite3.connect(self.a.root/'archive.sqlite3')
     def test_version_flag(self):
         out=io.StringIO()
         with mock.patch('sys.argv',['dispatch.py','--version']), contextlib.redirect_stdout(out):

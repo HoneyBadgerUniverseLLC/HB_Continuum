@@ -128,12 +128,12 @@ def launch(archive):
         except Exception as e: messagebox.showerror('Import',str(e))
     def verify():
         try:
-            bad=archive.verify(); bad_files=archive.verify_attachments()
-            if bad or bad_files:
+            bad=archive.verify(); bad_files=archive.verify_attachments(); bad_db=archive.check()
+            if bad or bad_files or bad_db:
                 messagebox.showwarning('Integrity check',
-                    f'{len(bad)} messages and {len(bad_files)} attachment files failed verification.\n'
-                    +'\n'.join(bad[:10]+bad_files[:10]))
-            else: messagebox.showinfo('Integrity check','All indexed originals and attachment files match their stored hashes.')
+                    f'{len(bad)} messages, {len(bad_files)} attachment files and {len(bad_db)} database findings failed verification.\n'
+                    +'\n'.join((bad+bad_files+bad_db)[:10]))
+            else: messagebox.showinfo('Integrity check','Originals, attachment files, the search index and the database all check out.')
         except Exception as e: messagebox.showerror('Integrity check',str(e))
     def repair():
         if not messagebox.askyesno('Repair archive','Rebuild metadata, search and attachment records from the preserved raw files? Original messages are not modified.'): return
