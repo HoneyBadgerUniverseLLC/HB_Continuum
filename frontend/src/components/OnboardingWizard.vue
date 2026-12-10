@@ -190,7 +190,7 @@ async function runImport() {
     importResult.value = outcome.result;
     // A cancelled run kept its partial work; do not leave the wizard until the
     // user has seen the result and either retried or chosen to move on.
-    if (outcome.result && !outcome.result.cancelled) {
+    if (outcome.result?.status === "ok" && !outcome.result.cancelled) {
       props.onDone();
     }
   } catch (e) {
@@ -378,8 +378,8 @@ onMounted(() => {
       </div>
 
       <div class="row">
-        <button @click="step = 2">Back</button>
-        <button @click="onDone">Skip for now</button>
+        <button :disabled="importBusy" @click="step = 2">Back</button>
+        <button :disabled="importBusy" @click="onDone">Skip for now</button>
       </div>
       <p class="meta">
         Synchronizing an IMAP account with an app password or OAuth2 is available in
