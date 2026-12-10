@@ -3,6 +3,7 @@
 """The archive's own copy of each message, plain or sealed."""
 import hashlib
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -126,8 +127,13 @@ class SealedRawStoreTests(unittest.TestCase):
         digest = self.archive.ingest(message('Portable', 'kept in the archive'))
         destination = Path(self.tmp.name) / 'out'
         self.archive.export([digest], destination)
-        exported = next(destination.iterdir()).read_bytes()
+        exported = (destination / f'{digest}.eml').read_bytes()
         self.assertEqual(exported, message('Portable', 'kept in the archive'))
+        self.assertEqual(hashlib.sha256(exported).hexdigest(), digest)
+        manifest = json.loads((destination / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(manifest), 1)
+        self.assertEqual(manifest[0]['sha256'], digest)
+        self.assertEqual(manifest[0]['file'], f'{digest}.eml')
 
     def test_verify_reports_nothing_bad_for_a_sealed_archive(self):
         self.archive.ingest(message('Verified'))

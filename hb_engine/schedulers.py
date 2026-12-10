@@ -17,8 +17,12 @@ def archive_id(root):
 
 def sync_command(root, account=None):
     """Command line a scheduler should run; contains no credentials."""
-    script = Path(__file__).resolve().with_name('schedule.py')
-    parts = [sys.executable, str(script), '--archive', str(Path(root).resolve())]
+    # The packaged engine is itself the CLI. In a source checkout, invoke
+    # its absolute entry point rather than a package-relative module file.
+    parts = [sys.executable]
+    if not getattr(sys, 'frozen', False):
+        parts.append(str(Path(__file__).resolve().parent.parent / 'dispatch.py'))
+    parts += ['--archive', str(Path(root).resolve()), 'schedule']
     parts += ['run', account] if account else ['tick']
     return parts
 

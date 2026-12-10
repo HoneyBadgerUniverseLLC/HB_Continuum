@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Honey Badger Universe LLC
-import tempfile, unittest
+import json, subprocess, sys, tempfile, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -86,6 +86,40 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(called,[])
         self.assertNotIn('should-not-be-used',
                          (self.root/'schedule-status.json').read_text())
+
+    def test_locked_archive_cli_defers_without_terminal(self):
+        if not db.encryption_available():
+            self.skipTest('optional sqlcipher3 binding is not installed')
+        encryption.create(self.root, 'synthetic schedule password')
+        encryption.lock(self.root)
+        write_json(self.root/'schedule.json', {'mail': self.p})
+        cli = Path(__file__).resolve().parents[1]/'dispatch.py'
+        for args in (['tick'], ['run', 'mail']):
+            result = subprocess.run([sys.executable, str(cli), '--archive',
+                                     str(self.root), 'schedule', *args],
+                                    stdin=subprocess.DEVNULL, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['mail']['status'],
+                             'deferred: encrypted archive locked')
+            self.assertNotIn('Archive password', result.stderr)
+
+    def test_locked_archive_cli_does_not_consult_remembered_password(self):
+        if not db.encryption_available():
+            self.skipTest('optional sqlcipher3 binding is not installed')
+        encryption.create(self.root, 'synthetic schedule password')
+        encryption.lock(self.root)
+        write_json(self.root/'schedule.json', {'mail': self.p})
+        from hb_engine import dispatch
+        with mock.patch('hb_engine.keyring_unlock.stored_password',
+                        return_value='synthetic schedule password') as stored, \
+             mock.patch('getpass.getpass') as prompt, \
+             mock.patch('builtins.print'):
+            self.assertEqual(dispatch.main(['--archive', str(self.root),
+                                            'schedule', 'tick']), 0)
+        stored.assert_not_called()
+        prompt.assert_not_called()
+        self.assertFalse(db.session_unlocked(self.root))
 
     def test_tick_without_flock_runs_unescorted(self):
         write_json(self.root/'schedule.json',{'mail':self.p})
