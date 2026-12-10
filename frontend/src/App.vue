@@ -109,16 +109,26 @@ const encryptionKnown = ref(false);
 const showWizard = ref(true);
 const boundaryAck = ref(localStorage.getItem("hb.boundaryNotice") === "acknowledged");
 
+const boundaryAckBusy = ref(false);
+const boundaryAckError = ref("");
+
 async function acknowledgeBoundary() {
-  error.value = "";
+  if (boundaryAckBusy.value || boundaryAck.value) return;
+  boundaryAckBusy.value = true;
+  boundaryAckError.value = "";
   try {
     await invoke("acknowledge_boundary_notice");
+    boundaryAck.value = true;
+    try {
+      localStorage.setItem("hb.boundaryNotice", "acknowledged");
+    } catch {
+      // The engine recorded acknowledgement; dismissal still works this session.
+    }
   } catch (e) {
-    error.value = String(e);
-    return;
+    boundaryAckError.value = String(e);
+  } finally {
+    boundaryAckBusy.value = false;
   }
-  boundaryAck.value = true;
-  localStorage.setItem("hb.boundaryNotice", "acknowledged");
 }
 
 async function refreshStats() {
@@ -485,7 +495,14 @@ onUnmounted(() => {
         boundary and remain readable on disk. Use FileVault, BitLocker or an
         encrypted container for the archive folder as well.
       </div>
-      <button class="secondary" @click="acknowledgeBoundary">Understood</button>
+      <div>
+        <button class="secondary" :disabled="boundaryAckBusy" @click="acknowledgeBoundary">
+          {{ boundaryAckBusy ? "Recording…" : "Understood" }}
+        </button>
+        <p v-if="boundaryAckError" class="error" role="alert">
+          Could not record acknowledgement: {{ boundaryAckError }}
+        </p>
+      </div>
     </section>
 
     <section

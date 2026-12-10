@@ -1013,6 +1013,11 @@ fn schedule_run(state: State<AppState>, name: Option<String>) -> Result<Value, S
 }
 
 #[tauri::command]
+fn acknowledge_boundary_notice(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "acknowledge_boundary_notice", json!({}))
+}
+
+#[tauri::command]
 fn encryption_status(state: State<AppState>) -> Result<Value, String> {
     call(&state, "encryption_status", json!({}))
 }
@@ -1287,6 +1292,7 @@ pub fn run() {
             research_report_save, research_report_preview, research_report_export,
             export_evidence, schedule_status, schedule_profile_save,
             schedule_profile_enabled, schedule_run,
+            acknowledge_boundary_notice,
             encryption_status, encryption_unlock, encryption_lock,
             encryption_keychain_status, encryption_keychain_remember,
             encryption_keychain_forget,
