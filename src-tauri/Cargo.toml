@@ -1,6 +1,6 @@
 [package]
 name = "hb-continuum"
-version = "2.5.0"
+version = "2.5.1"
 description = "HB Continuum desktop shell"
 edition = "2021"
 

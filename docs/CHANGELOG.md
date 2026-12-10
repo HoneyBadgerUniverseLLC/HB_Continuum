@@ -1,3 +1,10 @@
+## v2.5.1 — Scheduled synchronization maintenance
+
+- Correct source and frozen scheduler CLI entrypoints.
+- Defer locked encrypted archives without prompting or consulting remembered passwords.
+- Clarify platform-specific polling defaults.
+- Add regression coverage for unattended synchronization.
+
 ## v2.5.0 — The Continuum Singularity (release candidate)
 
 Managed object store with Preserve mode; chunked AES-256-GCM object encryption and
