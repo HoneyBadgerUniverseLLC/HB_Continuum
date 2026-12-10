@@ -160,10 +160,15 @@ class RawStore:
     def verify(self, digest):
         """Recompute the message hash from the stored copy."""
         try:
-            data = self.read(digest)
-        except (RawStoreError, objects_crypto.ObjectAuthenticationError):
+            if self.path(digest).is_symlink():
+                return False
+            with self.open(digest) as handle:
+                checksum = hashlib.sha256()
+                while chunk := handle.read(64 * 1024):
+                    checksum.update(chunk)
+            return checksum.hexdigest() == digest
+        except (OSError, RawStoreError, objects_crypto.ObjectAuthenticationError, ValueError):
             return False
-        return hashlib.sha256(data).hexdigest() == digest
 
     def read_if_present(self, digest):
         """Bytes of one message, or ``None`` when no copy exists."""

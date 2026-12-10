@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +17,7 @@ struct Engine {
     child: Child,
     stdin: ChildStdin,
     pending: Pending,
+    disconnected: Arc<AtomicBool>,
 }
 
 struct AppState {
@@ -130,12 +131,21 @@ fn spawn_engine(app: &tauri::AppHandle, archive: &str) -> Result<Engine, String>
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let pending_reader = pending.clone();
     let events = app.clone();
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let disconnected_reader = disconnected.clone();
+    let generation = COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
         for line in reader.lines() {
             match line {
                 Ok(line) => {
-                    let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let mut value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    if value.get("result").and_then(|r| r.get("job_id")).and_then(Value::as_str).is_some() {
+                        value["result"]["engine_generation"] = json!(&generation);
+                    }
+                    if value.get("event").is_some() {
+                        value["engine_generation"] = json!(&generation);
+                    }
                     if let Some(id) = value.get("request_id").and_then(|v| v.as_str()) {
                         if let Some(tx) = pending_reader.lock().expect("pending lock").remove(id) {
                             let _ = tx.send(value);
@@ -148,37 +158,72 @@ fn spawn_engine(app: &tauri::AppHandle, archive: &str) -> Result<Engine, String>
                 Err(_) => break,
             }
         }
+        // The engine closed stdout or exited: fail every request still waiting
+        // on it rather than leaving callers blocked until their timeout.
+        disconnected_reader.store(true, Ordering::SeqCst);
+        let mut pending = pending_reader.lock().expect("pending lock");
+        for (_, tx) in pending.drain() {
+            let _ = tx.send(json!({
+                "error": {"code": "ENGINE_EXITED", "message": "the engine process exited"}
+            }));
+        }
+        drop(pending);
+        let _ = events.emit("engine-event", json!({
+            "event": "engine_exit", "engine_generation": generation,
+            "message": "The archive engine disconnected. The operation may be incomplete."
+        }));
     });
-    Ok(Engine { child, stdin, pending })
+    Ok(Engine { child, stdin, pending, disconnected })
 }
 
 fn call(state: &AppState, method: &str, params: Value) -> Result<Value, String> {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
-    let (tx, rx) = mpsc::channel();
     let mut guard = state.engine.lock().expect("engine lock");
+    if guard.as_ref().is_some_and(|engine| engine.disconnected.load(Ordering::SeqCst)) {
+        if let Some(mut old) = guard.take() {
+            // A disconnected sidecar can no longer receive IPC. Reap it before
+            // starting a fresh session; encrypted archives reopen locked.
+            if matches!(old.child.try_wait(), Ok(None)) {
+                let _ = old.child.kill();
+                let _ = old.child.wait();
+            }
+        }
+    }
     if guard.is_none() {
         let archive = state.archive.lock().expect("archive lock").clone();
         *guard = Some(spawn_engine(&state.app, &archive)?);
     }
     let engine = guard.as_mut().expect("engine present");
-    engine
-        .pending
-        .lock()
-        .expect("pending lock")
-        .insert(id.clone(), tx);
+    let rx = send_request(engine, &id, method, params)?;
+    let pending = engine.pending.clone();
+    drop(guard);
+    receive_response(rx, &pending, &id)
+}
+
+fn send_request(engine: &mut Engine, id: &str, method: &str, params: Value) -> Result<mpsc::Receiver<Value>, String> {
+    let (tx, rx) = mpsc::channel();
+    engine.pending.lock().expect("pending lock").insert(id.to_string(), tx);
     let line = json!({
         "protocol_version": 1,
         "request_id": id,
         "method": method,
         "params": params,
-    })
-    .to_string();
-    writeln!(engine.stdin, "{line}").map_err(|e| format!("engine write failed: {e}"))?;
-    drop(guard);
+    }).to_string();
+    if let Err(e) = writeln!(engine.stdin, "{line}") {
+        engine.pending.lock().expect("pending lock").remove(id);
+        return Err(format!("engine write failed: {e}"));
+    }
+    Ok(rx)
+}
 
-    let value = rx
-        .recv_timeout(Duration::from_secs(15))
-        .map_err(|e| format!("engine did not respond: {e}"))?;
+fn receive_response(rx: mpsc::Receiver<Value>, pending: &Pending, id: &str) -> Result<Value, String> {
+    let value = match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(value) => value,
+        Err(e) => {
+            pending.lock().expect("pending lock").remove(id);
+            return Err(format!("Engine response timed out or disconnected ({e}). The operation may still be running or may have completed. Check the archive before retrying."));
+        }
+    };
     if let Some(error) = value.get("error") {
         let message = error
             .get("message")
@@ -292,8 +337,8 @@ fn intelligence_retrieve(state: State<AppState>, request: Value) -> Result<Value
 }
 
 #[tauri::command]
-fn intelligence_ask(state: State<AppState>, request: Value) -> Result<Value, String> {
-    call(&state, "intelligence_ask", json!({ "request": request }))
+fn intelligence_ask(state: State<AppState>, request: Value, stream: Option<bool>) -> Result<Value, String> {
+    call(&state, "intelligence_ask", json!({ "request": request, "stream": stream.unwrap_or(false) }))
 }
 
 #[tauri::command]
@@ -504,6 +549,11 @@ fn record(state: State<AppState>, record_id: String) -> Result<Value, String> {
 #[tauri::command]
 fn verify(state: State<AppState>) -> Result<Value, String> {
     call(&state, "verify", json!({}))
+}
+
+#[tauri::command]
+fn verify_job(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "verify_job", json!({}))
 }
 
 #[tauri::command]
@@ -1002,6 +1052,11 @@ fn schedule_run(state: State<AppState>, name: Option<String>) -> Result<Value, S
 }
 
 #[tauri::command]
+fn acknowledge_boundary_notice(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "acknowledge_boundary_notice", json!({}))
+}
+
+#[tauri::command]
 fn encryption_status(state: State<AppState>) -> Result<Value, String> {
     call(&state, "encryption_status", json!({}))
 }
@@ -1049,13 +1104,32 @@ fn encryption_lock(state: State<AppState>) -> Result<Value, String> {
 
 fn stop_engine(state: &AppState) {
     let mut guard = state.engine.lock().expect("engine lock");
+    stop_engine_locked(&mut guard);
+}
+
+fn stop_engine_locked(guard: &mut Option<Engine>) {
     if let Some(mut engine) = guard.take() {
         let _ = writeln!(
             engine.stdin,
             "{}",
             json!({"protocol_version": 1, "request_id": "shutdown", "method": "shutdown", "params": {}})
         );
-        let _ = engine.child.kill();
+        // Give the engine a bounded chance to cancel active jobs, flush
+        // checkpoints and exit cleanly. Kill only as an emergency fallback.
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        loop {
+            match engine.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => break,
+            }
+        }
+        if let Ok(None) = engine.child.try_wait() {
+            let _ = engine.child.kill();
+            let _ = engine.child.wait();
+        }
     }
 }
 
@@ -1181,7 +1255,23 @@ fn preflight_check(state: State<AppState>) -> Result<Value, String> {
 
 #[tauri::command]
 fn set_archive(state: State<AppState>, path: String) -> Result<(), String> {
-    stop_engine(&state);
+    let mut guard = state.engine.lock().expect("engine lock");
+    if let Some(engine) = guard.as_mut() {
+        if !engine.pending.lock().expect("pending lock").is_empty() {
+            return Err("Finish outstanding archive requests before switching.".to_string());
+        }
+        if !engine.disconnected.load(Ordering::SeqCst) {
+            let id = COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
+            let rx = send_request(engine, &id, "archive_can_switch", json!({}))?;
+            // The engine mutex remains held: no new IPC work may enter the
+            // old session after the readiness check.
+            let ready = receive_response(rx, &engine.pending, &id)?;
+            if ready.get("ready").and_then(Value::as_bool) != Some(true) {
+                return Err("Archive did not confirm that it is safe to switch.".to_string());
+            }
+        }
+    }
+    stop_engine_locked(&mut guard);
     *state.archive.lock().expect("archive lock") = path;
     Ok(())
 }
@@ -1244,7 +1334,7 @@ pub fn run() {
             message, thread, thread_tree, timeline, timeline_page, dashboard,
             entities, dossier,
             correspondents, relationships,
-            record, verify, health,
+            record, verify, verify_job, health,
             reindex, recover_orphans, migrate_status, backup, verify_backup, restore,
             catalog_reindex,
             facebook_preview, facebook_import,
@@ -1261,6 +1351,7 @@ pub fn run() {
             research_report_save, research_report_preview, research_report_export,
             export_evidence, schedule_status, schedule_profile_save,
             schedule_profile_enabled, schedule_run,
+            acknowledge_boundary_notice,
             encryption_status, encryption_unlock, encryption_lock,
             encryption_keychain_status, encryption_keychain_remember,
             encryption_keychain_forget,

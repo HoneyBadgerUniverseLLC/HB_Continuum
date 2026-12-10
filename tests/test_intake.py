@@ -168,6 +168,38 @@ class RunTests(IntakeFixture):
         self.assertGreaterEqual(imported, 1)
         self.assertLessEqual(imported, 2)
 
+    def test_document_importer_cancellation_propagates(self):
+        from unittest.mock import patch
+        from hb_engine import documents
+        self.write_documents()
+        original = documents.import_files
+
+        def cancelled(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result['cancelled'] = True
+            return result
+
+        with patch.object(documents, 'import_files', side_effect=cancelled):
+            report = intake.run([str(self.export / 'documents')], self.root)
+        self.assertTrue(report['cancelled'])
+        self.assertEqual(report['status'], 'cancelled')
+
+    def test_document_import_errors_need_attention(self):
+        from unittest.mock import patch
+        from hb_engine import documents
+        self.write_documents()
+        original = documents.import_files
+
+        def incomplete(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result['errors'].append({'error': 'synthetic import failure'})
+            return result
+
+        with patch.object(documents, 'import_files', side_effect=incomplete):
+            report = intake.run([str(self.export / 'documents')], self.root)
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertTrue(report['totals']['errors'])
+
     def test_run_never_touches_the_source_files(self):
         self.write_emails()
         before = {path: path.stat().st_mtime_ns
@@ -250,3 +282,59 @@ class IpcTests(IntakeFixture):
         totals = complete[-1]['result']['totals']
         self.assertEqual(totals['indexed_records'], 2)
         self.assertEqual(totals['files'], 2)
+
+    def test_run_imports_mbox_messages_separately(self):
+        import time
+        mbox = self.base / 'two messages.mbox'
+        mbox.write_bytes(
+            b'From mailbox@example.invalid Mon Jan  1 00:00:00 2024\r\n'
+            + message('First', 'm1', 'one')
+            + b'\r\n'
+            + b'From mailbox@example.invalid Mon Jan  1 00:00:01 2024\r\n'
+            + message('Second', 'm2', 'two')
+            + b'\r\n')
+        server = self.server()
+        response = server.handle(self.request('intake_run', paths=[str(mbox)]))
+        self.assertNotIn('error', response, response)
+        text = ''
+        for _ in range(200):
+            text = server.out.getvalue()
+            if '"job_complete"' in text:
+                break
+            time.sleep(0.05)
+        events = [json.loads(line) for line in text.splitlines() if line.strip()]
+        complete = [event for event in events if event.get('event') == 'job_complete']
+        self.assertTrue(complete, 'the mbox import job did not report completion')
+        totals = complete[-1]['result']['totals']
+        self.assertEqual(totals['indexed_records'], 2)
+        archive = Archive(self.root)
+        try:
+            self.assertEqual(
+                archive.db.execute('SELECT count(*) FROM messages').fetchone()[0], 2)
+        finally:
+            archive.db.close()
+
+    def test_run_preserves_comma_and_unicode_paths(self):
+        import time
+        from hb_engine.catalog import Catalog
+        directory = self.base / 'café, comma'
+        directory.mkdir()
+        (directory / 'note, one.txt').write_text('unicode and comma path')
+        server = self.server()
+        response = server.handle(self.request('intake_run', paths=[str(directory)]))
+        self.assertNotIn('error', response, response)
+        text = ''
+        for _ in range(200):
+            text = server.out.getvalue()
+            if '"job_complete"' in text:
+                break
+            time.sleep(0.05)
+        events = [json.loads(line) for line in text.splitlines() if line.strip()]
+        complete = [event for event in events if event.get('event') == 'job_complete']
+        self.assertTrue(complete, 'the import job did not report completion')
+        self.assertEqual(complete[-1]['result']['totals']['indexed_records'], 1)
+        catalog = Catalog(self.root)
+        try:
+            self.assertEqual(catalog.stats()['records'], 1)
+        finally:
+            catalog.close()

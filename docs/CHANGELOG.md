@@ -1,3 +1,29 @@
+## v2.6.0 — Archive and desktop refinement
+
+- Include catalog-referenced managed objects in backups and check their completeness on verification and restore.
+- Route first-run imports through unified intake and wait for completion; improve synchronization job tracking.
+- Improve engine shutdown, cancellation and pending request handling.
+- Keep the desktop closed when encryption status is unknown and refresh the lock countdown after unlock.
+- Increase the base interface font size and show the active archive path.
+- Close archive database connections at their ownership boundary.
+- Repair encryption acknowledgement, advanced search, credential-store unlock and intelligence streaming command wiring.
+- Authenticate and hash sealed message copies during integrity verification; run desktop verification as a background job.
+- Lock the visible workspace at idle expiry, reset the timer on successful unlock, and prevent archive switching during jobs.
+- Recover from disconnected engine sessions and release interrupted jobs with an error instead of leaving the workspace busy.
+- Check literal desktop command names and arguments during frontend builds.
+- Authenticate sealed messages during backup and restore, detect stale email and catalog search indexes, and reject trailing ciphertext.
+- Refuse snapshot publication if independent database commits or configuration changes are detected during copying.
+- Preserve archive-local encryption acknowledgement records; prevent switching while the engine reports active jobs.
+- Restart the idle timer on completed operations, preserve early streamed output, and distinguish uncertain IPC timeouts from confirmed failures.
+- Include the v2.5.1 scheduler maintenance changes.
+
+## v2.5.1 — Scheduled synchronization maintenance
+
+- Correct source and frozen scheduler CLI entrypoints.
+- Defer locked encrypted archives without prompting or consulting remembered passwords.
+- Clarify platform-specific polling defaults.
+- Add regression coverage for unattended synchronization.
+
 ## v2.5.0 — The Continuum Singularity (release candidate)
 
 Managed object store with Preserve mode; chunked AES-256-GCM object encryption and

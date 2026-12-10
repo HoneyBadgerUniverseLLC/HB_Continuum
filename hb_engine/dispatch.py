@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from .db import connect as db_connect
 from pathlib import Path
 
-__version__ = '2.5.0'
+__version__ = '2.6.0'
 
 def valid_hash(value):
     return isinstance(value,str) and len(value)==64 and all(c in '0123456789abcdef' for c in value)
@@ -33,9 +33,7 @@ def verify_raw(conn, raw):
         if not valid_hash(h): bad.append(h); continue
         try:
             if store is not None:
-                if store.path(h).is_symlink(): bad.append(h); continue
-                data=store.read(h)
-                if hashlib.sha256(data).hexdigest()!=h: bad.append(h)
+                if not store.verify(h): bad.append(h)
                 continue
             path=raw/(h+'.eml')
             if path.is_symlink() or not path.is_file(): bad.append(h); continue
@@ -340,6 +338,9 @@ class Archive:
         except BaseException:
             self.db.close()
             raise
+    def close(self):
+        """Close the archive database; mirrors Catalog/Research/ObjectStore."""
+        self.db.close()
     def _migrate_safely(self):
         """Migrate under the archive lock, snapshotting an existing archive first.
 

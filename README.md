@@ -6,7 +6,7 @@ A local archive for email, documents and personal records. Keep copies of the or
 
 ## Getting started
 
-[Download v2.5.1](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.5.1) for Linux or Windows. Verify downloads against `SHA256SUMS.txt`. No macOS bundle was published for this release; see the source build instructions. Bundles are unsigned.
+[Downloads](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases) and source build instructions are available. Check each release for supported platforms and verify binary downloads against `SHA256SUMS.txt`. Bundles are unsigned.
 
 From a checkout with Python 3.12+ and SQLite FTS5:
 

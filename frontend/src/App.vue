@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import OverviewView from "./components/OverviewView.vue";
@@ -23,6 +23,7 @@ import BackupView from "./components/BackupView.vue";
 import TimelineView from "./components/TimelineView.vue";
 import RelationshipsView from "./components/RelationshipsView.vue";
 import IntelligenceView from "./components/IntelligenceView.vue";
+import { useEngineJob } from "./composables/useEngineJob";
 
 interface Stats {
   archive: { messages: number; origins: number };
@@ -62,6 +63,7 @@ const tabs = [
   "Preferences",
 ] as const;
 const tab = ref<(typeof tabs)[number]>("Overview");
+const { busy: jobBusy, progress: jobProgress, start: startJob, clearSensitiveState } = useEngineJob();
 const tabHelp: Record<(typeof tabs)[number], string> = {
   Overview: "Archive summary and coverage",
   Archive: "Archive location, encryption, storage and integrity",
@@ -86,6 +88,7 @@ const tabHelp: Record<(typeof tabs)[number], string> = {
 };
 
 const archive = ref("~/.hb-dispatch");
+let archiveGeneration = 0;
 const stats = ref<Stats | null>(null);
 const error = ref("");
 const verifyResult = ref<{ checked: number; bad: string[] } | null>(null);
@@ -101,82 +104,143 @@ const password = ref("");
 const unlocking = ref(false);
 const working = ref(false);
 const archiveExists = ref<boolean | null>(null);
+/** True once encryption_status has answered; false while it is unknown or failed. */
+const encryptionKnown = ref(false);
+watch(() => archiveExists.value === true && encryptionKnown.value &&
+  (!encryption.value.encrypted || encryption.value.unlocked), (open) => {
+  if (!open) clearSensitiveState();
+}, { flush: "sync" });
 /** First launch shows the guided setup; Settings can reopen it. */
 const showWizard = ref(true);
-const boundaryAck = ref(localStorage.getItem("hb.boundaryNotice") === "acknowledged");
+const boundaryAck = ref(false);
+
+const boundaryAckBusy = ref(false);
+const boundaryAckError = ref("");
 
 async function acknowledgeBoundary() {
+  if (boundaryAckBusy.value || boundaryAck.value) return;
+  boundaryAckBusy.value = true;
+  boundaryAckError.value = "";
   try {
     await invoke("acknowledge_boundary_notice");
+    boundaryAck.value = true;
   } catch (e) {
-    error.value = String(e);
+    boundaryAckError.value = String(e);
+  } finally {
+    boundaryAckBusy.value = false;
   }
-  boundaryAck.value = true;
-  localStorage.setItem("hb.boundaryNotice", "acknowledged");
 }
 
 async function refreshStats() {
+  const generation = archiveGeneration;
   try {
-    stats.value = (await invoke("stats")) as Stats;
-    error.value = "";
+    const next = (await invoke("stats")) as Stats;
+    if (generation !== archiveGeneration || !encryptionKnown.value ||
+        (encryption.value.encrypted && !encryption.value.unlocked)) return;
+    stats.value = next;
   } catch (e) {
-    error.value = String(e);
+    if (generation === archiveGeneration) error.value = String(e);
   }
 }
 
 async function refreshEncryption() {
+  const generation = archiveGeneration;
   try {
-    encryption.value = (await invoke("encryption_status")) as EncryptionStatus;
+    const next = (await invoke("encryption_status")) as EncryptionStatus;
+    if (generation !== archiveGeneration) return;
+    encryption.value = next;
+    encryptionKnown.value = true;
     if (encryption.value.encrypted && !encryption.value.unlocked) {
       stats.value = null;
     }
     await refreshKeychain();
+    if (generation !== archiveGeneration) return;
     if (encryption.value.encrypted && encryption.value.unlocked) startCountdown();
     else stopCountdown();
   } catch (e) {
+    if (generation !== archiveGeneration) return;
+    encryptionKnown.value = false;
+    stopCountdown();
     error.value = String(e);
   }
 }
 
 async function refreshKeychain() {
+  const generation = archiveGeneration;
   try {
-    keychain.value = (await invoke("encryption_keychain_status")) as KeychainStatus;
+    const next = (await invoke("encryption_keychain_status")) as KeychainStatus;
+    if (generation === archiveGeneration) keychain.value = next;
   } catch {
-    keychain.value = { available: false, stored: false, service: "" };
+    if (generation === archiveGeneration) keychain.value = { available: false, stored: false, service: "" };
   }
 }
 
 async function refreshArchive() {
   error.value = "";
+  const generation = archiveGeneration;
   try {
-    const status = (await invoke("archive_status")) as { exists: boolean };
+    const status = (await invoke("archive_status")) as { exists: boolean; path: string; boundary_acknowledged?: boolean };
+    if (generation !== archiveGeneration) return;
+    boundaryAck.value = status.boundary_acknowledged === true;
+    boundaryAckError.value = "";
+    archive.value = status.path;
     archiveExists.value = Boolean(status.exists);
     if (!status.exists) {
       stats.value = null;
       verifyResult.value = null;
       encryption.value = { encrypted: false, unlocked: false };
+      encryptionKnown.value = true;
+      stopCountdown();
       return;
     }
-    encryption.value = { encrypted: false, unlocked: false };
+    // Do not assume unencrypted while the real status is still unknown: a
+    // failed refresh must leave the workspace closed rather than briefly
+    // showing content as if the archive were not encrypted.
+    encryptionKnown.value = false;
     await refreshEncryption();
-    if (!encryption.value.encrypted || encryption.value.unlocked) {
+    if (generation !== archiveGeneration) return;
+    if (encryptionKnown.value && (!encryption.value.encrypted || encryption.value.unlocked)) {
       await refreshStats();
     }
   } catch (e) {
+    if (generation !== archiveGeneration) return;
     archiveExists.value = null;
+    encryptionKnown.value = false;
     error.value = String(e);
   }
 }
 
+async function retryArchive() {
+  if (working.value || jobBusy.value || unlocking.value || boundaryAckBusy.value) return;
+  working.value = true;
+  try {
+    await refreshArchive();
+  } finally {
+    working.value = false;
+  }
+}
+
 async function applyArchive() {
+  if (working.value || jobBusy.value || boundaryAckBusy.value || unlocking.value) {
+    error.value = "Finish the current operation before switching archives.";
+    return;
+  }
   if (!archive.value.trim()) {
     error.value = "Enter an archive folder or choose one.";
     return;
   }
   error.value = "";
+  clearSensitiveState();
+  archiveGeneration += 1;
+  boundaryAck.value = false;
+  boundaryAckError.value = "";
   verifyResult.value = null;
   stats.value = null;
   password.value = "";
+  rememberOnUnlock.value = false;
+  encryption.value = { encrypted: false, unlocked: false };
+  encryptionKnown.value = false;
+  stopCountdown();
   archiveExists.value = null;
   working.value = true;
   try {
@@ -191,6 +255,7 @@ async function applyArchive() {
 }
 
 async function chooseArchiveFolder() {
+  if (working.value || jobBusy.value || boundaryAckBusy.value || unlocking.value) return;
   error.value = "";
   try {
     const selected = await open({
@@ -212,6 +277,7 @@ async function finishWizard() {
 }
 
 async function createArchive() {
+  if (working.value || jobBusy.value || boundaryAckBusy.value || unlocking.value) return;
   if (!archive.value.trim()) {
     error.value = "Choose a folder for the new archive first.";
     return;
@@ -233,13 +299,15 @@ async function createArchive() {
 }
 
 async function unlockArchive() {
-  if (!password.value) return;
+  if (!password.value || unlocking.value || working.value) return;
   unlocking.value = true;
   error.value = "";
   try {
     encryption.value = (await invoke("encryption_unlock", {
       password: password.value,
     })) as EncryptionStatus;
+    encryptionKnown.value = true;
+    let keychainError = "";
     if (rememberOnUnlock.value && keychain.value.available) {
       // Consent here is the checkbox the user just ticked; the engine refuses
       // to store a password without it.
@@ -249,26 +317,32 @@ async function unlockArchive() {
           consent: true,
         })) as KeychainStatus;
       } catch (e) {
-        error.value = `Password not saved: ${String(e)}`;
+        keychainError = "Password not saved: " + String(e);
       }
     }
-    password.value = "";
-    rememberOnUnlock.value = false;
+    startCountdown();
     await refreshStats();
+    if (keychainError) error.value = keychainError;
   } catch (e) {
+    password.value = "";
     error.value = String(e);
   } finally {
+    password.value = "";
+    rememberOnUnlock.value = false;
     unlocking.value = false;
   }
 }
 
 async function unlockFromKeychain() {
+  if (unlocking.value || working.value) return;
   unlocking.value = true;
   error.value = "";
   try {
     encryption.value = (await invoke("encryption_unlock", {
-      use_keychain: true,
+      useKeychain: true,
     })) as EncryptionStatus;
+    encryptionKnown.value = true;
+    startCountdown();
     await refreshStats();
   } catch (e) {
     error.value = String(e);
@@ -289,10 +363,12 @@ async function forgetKeychainPassword() {
 
 /**
  * Idle lock countdown. Polling `encryption_status` is passive on the engine
- * side, so showing this cannot keep an idle archive open.
+ * side, so refreshing it cannot keep an idle archive open; the engine still
+ * enforces the lock before every non-passive request.
  */
 const lockCountdown = ref("");
 let countdownTimer: number | undefined;
+let countdownTick = 0;
 
 function updateCountdown() {
   const autoLock = encryption.value.auto_lock;
@@ -307,22 +383,63 @@ function updateCountdown() {
   lockCountdown.value = `Locks after ${minutes}:${String(seconds).padStart(2, "0")} idle`;
 }
 
+let encryptionPollPending = false;
+let encryptionGeneration = 0;
+async function syncEncryption() {
+  if (encryptionPollPending || working.value || unlocking.value) return;
+  encryptionPollPending = true;
+  const generation = encryptionGeneration;
+  try {
+    const status = (await invoke("encryption_status")) as EncryptionStatus;
+    if (generation !== encryptionGeneration) return;
+    encryption.value = status;
+    encryptionKnown.value = true;
+    if (status.encrypted && status.unlocked) {
+      updateCountdown();
+      return;
+    }
+    stopCountdown();
+    if (status.encrypted) {
+      stats.value = null;
+      verifyResult.value = null;
+    }
+  } catch (e) {
+    if (generation !== encryptionGeneration) return;
+    encryptionKnown.value = false;
+    stats.value = null;
+    verifyResult.value = null;
+    error.value = "Could not confirm archive encryption status: " + String(e);
+    stopCountdown();
+  } finally {
+    encryptionPollPending = false;
+  }
+}
+
 function startCountdown() {
   stopCountdown();
   updateCountdown();
+  countdownTick = 0;
   countdownTimer = window.setInterval(() => {
+    countdownTick += 1;
     const autoLock = encryption.value.auto_lock;
     if (!autoLock?.enabled || autoLock.seconds_remaining === null) {
-      updateCountdown();
+      void syncEncryption();
+      return;
+    }
+    // Re-sync with the engine every five ticks: the engine owns the idle
+    // clock, and any activity elsewhere refreshes its remaining seconds.
+    if (countdownTick % 5 === 0) {
+      void syncEncryption();
       return;
     }
     autoLock.seconds_remaining = Math.max(0, autoLock.seconds_remaining - 1);
     updateCountdown();
-    if (autoLock.seconds_remaining === 0) void refreshEncryption();
+    if (autoLock.seconds_remaining === 0) void syncEncryption();
   }, 1000);
 }
 
 function stopCountdown() {
+  encryptionGeneration += 1;
   if (countdownTimer !== undefined) {
     window.clearInterval(countdownTimer);
     countdownTimer = undefined;
@@ -331,22 +448,32 @@ function stopCountdown() {
 }
 
 async function lockArchive() {
+  if (working.value || jobBusy.value || unlocking.value) return;
+  working.value = true;
+  stopCountdown();
   error.value = "";
   password.value = "";
   try {
     encryption.value = (await invoke("encryption_lock")) as EncryptionStatus;
     stopCountdown();
     stats.value = null;
+    verifyResult.value = null;
   } catch (e) {
     error.value = String(e);
+    await refreshEncryption();
+  } finally {
+    working.value = false;
   }
 }
 
 async function runVerify() {
+  if (working.value || jobBusy.value || !encryptionKnown.value) return;
   error.value = "";
   verifyResult.value = null;
   try {
-    verifyResult.value = (await invoke("verify")) as { checked: number; bad: string[] };
+    const outcome = await startJob("verify_job");
+    if (outcome.event === "job_error") throw new Error(outcome.message || "Verification failed");
+    verifyResult.value = outcome.result as { checked: number; bad: string[] };
   } catch (e) {
     error.value = String(e);
   }
@@ -369,13 +496,13 @@ function openArchiveFromChild(path: string) {
 function handleShortcut(event: KeyboardEvent) {
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
   if (event.key.toLowerCase() !== "f") return;
-  if (archiveExists.value !== true || (encryption.value.encrypted && !encryption.value.unlocked)) return;
+  if (archiveExists.value !== true || !encryptionKnown.value || (encryption.value.encrypted && !encryption.value.unlocked)) return;
   event.preventDefault();
   selectTab("Search");
 }
 
 onMounted(() => {
-  void refreshArchive();
+  void retryArchive();
   window.addEventListener("keydown", handleShortcut);
 });
 onUnmounted(() => {
@@ -398,20 +525,21 @@ onUnmounted(() => {
             v-model="archive"
             placeholder="~/.hb-dispatch"
             spellcheck="false"
+            :disabled="working || jobBusy || boundaryAckBusy || unlocking"
             @keyup.enter="applyArchive"
           />
         </label>
-        <button :disabled="working" @click="applyArchive">
+        <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="applyArchive">
           {{ working ? "Working…" : "Open" }}
         </button>
-        <button :disabled="working" @click="chooseArchiveFolder">Open folder…</button>
+        <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="chooseArchiveFolder">Open folder…</button>
         <button
-          :disabled="working || !archiveExists || (encryption.encrypted && !encryption.unlocked)"
+          :disabled="working || jobBusy || !archiveExists || !encryptionKnown || (encryption.encrypted && !encryption.unlocked)"
           @click="runVerify"
         >
           Verify integrity
         </button>
-        <button v-if="encryption.encrypted && encryption.unlocked" @click="lockArchive">
+        <button v-if="encryption.encrypted && encryption.unlocked" :disabled="working || jobBusy || unlocking" @click="lockArchive">
           Lock
         </button>
         <button
@@ -434,17 +562,28 @@ onUnmounted(() => {
         boundary and remain readable on disk. Use FileVault, BitLocker or an
         encrypted container for the archive folder as well.
       </div>
-      <button class="secondary" @click="acknowledgeBoundary">Understood</button>
+      <div>
+        <button class="secondary" :disabled="boundaryAckBusy" @click="acknowledgeBoundary">
+          {{ boundaryAckBusy ? "Recording…" : "Understood" }}
+        </button>
+        <p v-if="boundaryAckError" class="error" role="alert">
+          Could not record acknowledgement: {{ boundaryAckError }}
+        </p>
+      </div>
     </section>
 
-    <section v-if="archiveExists === null" class="center-state" aria-live="polite">
+    <section
+      v-if="archiveExists === null || (archiveExists === true && !encryptionKnown)"
+      class="center-state"
+      aria-live="polite"
+    >
       <h2>{{ error ? "Could not open the archive" : "Opening archive…" }}</h2>
       <p class="meta">
         {{ error || "Checking the selected archive folder." }}
       </p>
       <div v-if="error" class="row">
-        <button :disabled="working" @click="refreshArchive">Try again</button>
-        <button :disabled="working" @click="chooseArchiveFolder">Choose another folder…</button>
+        <button :disabled="working" @click="retryArchive">Try again</button>
+        <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="chooseArchiveFolder">Choose another folder…</button>
       </div>
     </section>
 
@@ -510,7 +649,7 @@ onUnmounted(() => {
           <button :disabled="working" @click="createArchive">
             {{ working ? "Creating…" : "Create archive here" }}
           </button>
-          <button :disabled="working" @click="chooseArchiveFolder">Choose another folder…</button>
+          <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="chooseArchiveFolder">Choose another folder…</button>
         </div>
         <p class="meta">
           The wizard offers SQLCipher encryption, a readiness check and a first import.
@@ -572,6 +711,7 @@ onUnmounted(() => {
         {{ stats.catalog.records.toLocaleString() }} catalog records
       </span>
       <span v-else>No archive statistics yet.</span>
+      <span v-if="jobBusy" class="status-job" aria-live="polite">{{ jobProgress }}</span>
       <span v-if="lockCountdown" class="status-warn">{{ lockCountdown }}</span>
       <span v-if="verifyResult" :class="verifyResult.bad.length ? 'status-error' : 'status-ok'">
         {{ verifyResult.checked }} checked · {{ verifyResult.bad.length }} failed
@@ -795,6 +935,11 @@ button:disabled {
 .status-warn {
   color: var(--hb-warning-text);
   font-weight: 600;
+}
+.status-job {
+  color: var(--hb-accent, #0a58ca);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 720px) {
   .body {

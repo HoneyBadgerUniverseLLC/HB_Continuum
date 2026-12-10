@@ -139,6 +139,40 @@ class SealedRawStoreTests(unittest.TestCase):
         self.archive.ingest(message('Verified'))
         self.assertEqual(self.archive.verify(), [])
 
+    def test_ipc_verify_authenticates_encrypted_messages(self):
+        from hb_engine.ipc import _verify
+        digest = self.archive.ingest(message('IPC verification'))
+        self.assertEqual(_verify(self.root), {'checked': 1, 'bad': []})
+        sealed = self.root / 'raw' / f'{digest}.eml.enc'
+        sealed.write_bytes(sealed.read_bytes()[:-20])
+        self.assertEqual(_verify(self.root), {'checked': 1, 'bad': [digest]})
+        self.assertEqual(self.archive.verify(), [digest])
+
+    def test_backup_refuses_corrupt_ciphertext_and_rehashed_snapshot(self):
+        from hb_engine import backup, db
+        digest = self.archive.ingest(message('Backup corruption'))
+        snapshot = Path(self.tmp.name) / 'snapshot'
+        backup.backup(self.root, snapshot)
+        sealed = self.root / 'raw' / f'{digest}.eml.enc'
+        original = sealed.read_bytes()
+        sealed.write_bytes(original[:-20])
+        refused = Path(self.tmp.name) / 'refused'
+        with self.assertRaisesRegex(ValueError, 'authentication'):
+            backup.backup(self.root, refused)
+        self.assertFalse(refused.exists())
+        copied = snapshot / 'raw' / sealed.name
+        copied.write_bytes(original + b'extra')
+        manifest_path = snapshot / backup.MANIFEST
+        manifest = json.loads(manifest_path.read_text())
+        manifest['files']['raw/' + sealed.name] = backup.digest(copied)
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'authentication'):
+            backup.validate_snapshot(snapshot, key=db.session_key(self.root))
+        restored = Path(self.tmp.name) / 'restored'
+        with self.assertRaisesRegex(ValueError, 'authentication'):
+            backup.restore(snapshot, restored, key=db.session_key(self.root))
+        self.assertFalse(restored.exists())
+
     def test_backup_carries_sealed_copies_and_validates(self):
         from hb_engine import backup
         digest = self.archive.ingest(message('Backed up'))

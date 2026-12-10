@@ -62,6 +62,27 @@ class IPCServerTests(unittest.TestCase):
         self.server.handle(request('acknowledge_boundary_notice'))
         self.assertEqual(len(log.read_text().splitlines()),2)
 
+    def test_boundary_notice_is_archive_local(self):
+        self.assertFalse(self.server.handle(request('archive_status'))['result']['boundary_acknowledged'])
+        self.server.handle(request('acknowledge_boundary_notice'))
+        self.assertTrue(self.server.handle(request('archive_status'))['result']['boundary_acknowledged'])
+        with tempfile.TemporaryDirectory() as other:
+            another = IPCServer(Path(other), out=io.StringIO())
+            self.assertFalse(another.handle(request('archive_status'))['result']['boundary_acknowledged'])
+
+    def test_archive_switch_readiness_refuses_active_jobs(self):
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+        def work(job_id, cancel_event):
+            release.wait(2)
+            return {}
+        job_id = self.server._start_job(work)['job_id']
+        self.assertEqual(self.server.handle(request('archive_can_switch'))['error']['code'], 'ARCHIVE_BUSY')
+        release.set()
+        self.server._jobs[job_id]['thread'].join(2)
+        self.assertTrue(self.server.handle(request('archive_can_switch'))['result']['ready'])
+
     def test_stats(self):
         resp=self.server.handle(request('stats'))
         self.assertEqual(resp['result']['archive']['messages'],1)
@@ -400,6 +421,18 @@ class IPCServerTests(unittest.TestCase):
         (self.root/'raw'/(self.h+'.eml')).write_bytes(b'changed')
         self.assertEqual(self.server.handle(request('verify'))['result']['bad'],[self.h])
 
+    def test_verify_job_reports_corrupt_message(self):
+        (self.root/'raw'/(self.h+'.eml')).write_bytes(b'changed')
+        resp = self.server.handle(request('verify_job'))
+        outcome = self.finish_job(resp['result']['job_id'])
+        self.assertEqual(outcome['event'], 'job_complete')
+        self.assertEqual(outcome['result'], {'checked': 1, 'bad': [self.h]})
+
+    def test_verify_does_not_accept_fake_encrypted_copy(self):
+        (self.root/'raw'/(self.h+'.eml')).unlink()
+        (self.root/'raw'/(self.h+'.eml.enc')).write_bytes(b'fake')
+        self.assertEqual(self.server.handle(request('verify'))['result']['bad'], [self.h])
+
     def test_import_eml(self):
         inbox=self.root/'inbox'
         inbox.mkdir()
@@ -713,6 +746,29 @@ class IPCServerTests(unittest.TestCase):
         # cancellation endpoint resolves for a known job
         self.assertEqual(self.server.handle(request('cancel',job_id=job_id))['result']['status'],'cancelling')
         self.assertEqual(self.server.handle(request('cancel',job_id='missing'))['error']['code'],'UNKNOWN_JOB')
+
+    def test_completed_job_history_is_bounded(self):
+        import threading
+        from hb_engine.ipc import MAX_JOB_HISTORY
+        for index in range(MAX_JOB_HISTORY + 10):
+            self.server._jobs[f'old-{index}'] = {
+                'id': f'old-{index}', 'cancel_event': threading.Event(),
+                'done': True, 'thread': None}
+        self.server._start_job(lambda job_id, cancel_event: None)
+        self.assertLessEqual(len(self.server._jobs), MAX_JOB_HISTORY)
+
+    def test_shutdown_cancels_and_joins_active_jobs(self):
+        state = {'cancelled': False}
+        def slow_work(job_id, cancel_event):
+            while not cancel_event.is_set():
+                time.sleep(0.005)
+            state['cancelled'] = True
+            return {'cancelled': True}
+        job_id = self.server._start_job(slow_work)['job_id']
+        self.server._shutdown()
+        self.assertTrue(state['cancelled'])
+        self.assertTrue(self.server._jobs[job_id]['done'])
+        self.assertFalse(self.server._jobs[job_id]['thread'].is_alive())
 
     def finish_job(self, job_id):
         # Windows runners under load can take several seconds to schedule the
@@ -1098,6 +1154,60 @@ class AutoLockTests(unittest.TestCase):
         self.assertTrue(report['auto_lock']['enabled'])
         self.assertEqual(report['auto_lock']['idle_limit_seconds'], 120)
         self.assertEqual(report['auto_lock']['seconds_remaining'], 90)
+        encryption.lock(self.root)
+
+    def test_idle_status_poll_locks_and_unlock_restarts_timer(self):
+        import hb_engine.ipc as ipc_module
+        from hb_engine import db, encryption
+        from hb_engine.preferences import load, save
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        password = 'a long enough passphrase'
+        encryption.create(self.root, password)
+        prefs = load(self.root)
+        prefs['auto_lock_minutes'] = 1
+        save(self.root, prefs)
+        server = self._server()
+        server._last_activity = 0.0
+        with mock.patch.object(ipc_module, '_monotonic', return_value=61.0):
+            status = server.handle(request('encryption_status'))['result']
+            self.assertFalse(status['unlocked'])
+            self.assertFalse(db.session_unlocked(self.root))
+            self.assertEqual(server._last_activity, 0.0)
+            unlocked = server.handle(request('encryption_unlock', password=password))
+            self.assertTrue(unlocked['result']['unlocked'])
+            self.assertEqual(server._last_activity, 61.0)
+            self.assertTrue(server.handle(request('encryption_status'))['result']['unlocked'])
+            self.assertIn('result', server.handle(request('stats')))
+        encryption.lock(self.root)
+
+    def test_long_job_restarts_idle_timer_on_completion(self):
+        import threading
+        import hb_engine.ipc as ipc_module
+        from hb_engine import db, encryption
+        from hb_engine.preferences import load, save
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        encryption.create(self.root, 'a long enough passphrase')
+        prefs = load(self.root)
+        prefs['auto_lock_minutes'] = 1
+        save(self.root, prefs)
+        server = self._server()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        def work(job_id, cancel_event):
+            release.wait(2)
+            return {}
+        with mock.patch.object(ipc_module, '_monotonic', return_value=0.0):
+            server._last_activity = 0.0
+            job_id = server._start_job(work)['job_id']
+        with mock.patch.object(ipc_module, '_monotonic', return_value=120.0):
+            self.assertTrue(server.handle(request('encryption_status'))['result']['unlocked'])
+            release.set()
+            server._jobs[job_id]['thread'].join(2)
+            status = server.handle(request('encryption_status'))['result']
+            self.assertTrue(status['unlocked'])
+            self.assertEqual(status['auto_lock']['seconds_remaining'], 60)
         encryption.lock(self.root)
 
     def test_countdown_is_disabled_when_auto_lock_is_off(self):

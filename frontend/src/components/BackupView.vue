@@ -137,7 +137,7 @@ onMounted(refreshSchema);
     <p class="meta">
       Copies databases, configuration and every original with a SHA-256 manifest. Existing
       destinations are refused; the snapshot is validated before it is published. Encrypted
-      archives keep database files encrypted, but raw EML files and configuration remain plaintext.
+      archives keep database files, sealed message copies and managed objects encrypted. Configuration remains plaintext; files held only by reference are not included.
     </p>
 
     <h2>Verify snapshot</h2>
