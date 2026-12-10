@@ -63,7 +63,7 @@ const tabs = [
   "Preferences",
 ] as const;
 const tab = ref<(typeof tabs)[number]>("Overview");
-const { busy: jobBusy, progress: jobProgress } = useEngineJob();
+const { busy: jobBusy, progress: jobProgress, start: startJob } = useEngineJob();
 const tabHelp: Record<(typeof tabs)[number], string> = {
   Overview: "Archive summary and coverage",
   Archive: "Archive location, encryption, storage and integrity",
@@ -195,6 +195,10 @@ async function refreshArchive() {
 }
 
 async function applyArchive() {
+  if (working.value || jobBusy.value || boundaryAckBusy.value || unlocking.value) {
+    error.value = "Finish the current operation before switching archives.";
+    return;
+  }
   if (!archive.value.trim()) {
     error.value = "Enter an archive folder or choose one.";
     return;
@@ -221,6 +225,7 @@ async function applyArchive() {
 }
 
 async function chooseArchiveFolder() {
+  if (working.value || jobBusy.value || boundaryAckBusy.value || unlocking.value) return;
   error.value = "";
   try {
     const selected = await open({
@@ -242,6 +247,7 @@ async function finishWizard() {
 }
 
 async function createArchive() {
+  if (working.value || jobBusy.value || boundaryAckBusy.value || unlocking.value) return;
   if (!archive.value.trim()) {
     error.value = "Choose a folder for the new archive first.";
     return;
@@ -271,6 +277,7 @@ async function unlockArchive() {
       password: password.value,
     })) as EncryptionStatus;
     encryptionKnown.value = true;
+    let keychainError = "";
     if (rememberOnUnlock.value && keychain.value.available) {
       // Consent here is the checkbox the user just ticked; the engine refuses
       // to store a password without it.
@@ -280,11 +287,12 @@ async function unlockArchive() {
           consent: true,
         })) as KeychainStatus;
       } catch (e) {
-        error.value = `Password not saved: ${String(e)}`;
+        keychainError = "Password not saved: " + String(e);
       }
     }
     startCountdown();
     await refreshStats();
+    if (keychainError) error.value = keychainError;
   } catch (e) {
     password.value = "";
     error.value = String(e);
@@ -300,7 +308,7 @@ async function unlockFromKeychain() {
   error.value = "";
   try {
     encryption.value = (await invoke("encryption_unlock", {
-      use_keychain: true,
+      useKeychain: true,
     })) as EncryptionStatus;
     encryptionKnown.value = true;
     startCountdown();
@@ -344,19 +352,35 @@ function updateCountdown() {
   lockCountdown.value = `Locks after ${minutes}:${String(seconds).padStart(2, "0")} idle`;
 }
 
+let encryptionPollPending = false;
+let encryptionGeneration = 0;
 async function syncEncryption() {
+  if (encryptionPollPending || working.value || unlocking.value) return;
+  encryptionPollPending = true;
+  const generation = encryptionGeneration;
   try {
     const status = (await invoke("encryption_status")) as EncryptionStatus;
+    if (generation !== encryptionGeneration) return;
     encryption.value = status;
+    encryptionKnown.value = true;
     if (status.encrypted && status.unlocked) {
       updateCountdown();
       return;
     }
     stopCountdown();
-    if (status.encrypted) stats.value = null;
-  } catch {
-    // Fail closed: a stale countdown is safer than a wrong "unlocked" display.
+    if (status.encrypted) {
+      stats.value = null;
+      verifyResult.value = null;
+    }
+  } catch (e) {
+    if (generation !== encryptionGeneration) return;
+    encryptionKnown.value = false;
+    stats.value = null;
+    verifyResult.value = null;
+    error.value = "Could not confirm archive encryption status: " + String(e);
     stopCountdown();
+  } finally {
+    encryptionPollPending = false;
   }
 }
 
@@ -384,6 +408,7 @@ function startCountdown() {
 }
 
 function stopCountdown() {
+  encryptionGeneration += 1;
   if (countdownTimer !== undefined) {
     window.clearInterval(countdownTimer);
     countdownTimer = undefined;
@@ -392,6 +417,8 @@ function stopCountdown() {
 }
 
 async function lockArchive() {
+  if (working.value || jobBusy.value || unlocking.value) return;
+  stopCountdown();
   error.value = "";
   password.value = "";
   try {
@@ -400,14 +427,18 @@ async function lockArchive() {
     stats.value = null;
   } catch (e) {
     error.value = String(e);
+    await refreshEncryption();
   }
 }
 
 async function runVerify() {
+  if (working.value || jobBusy.value || !encryptionKnown.value) return;
   error.value = "";
   verifyResult.value = null;
   try {
-    verifyResult.value = (await invoke("verify")) as { checked: number; bad: string[] };
+    const outcome = await startJob("verify_job");
+    if (outcome.event === "job_error") throw new Error(outcome.message || "Verification failed");
+    verifyResult.value = outcome.result as { checked: number; bad: string[] };
   } catch (e) {
     error.value = String(e);
   }
@@ -430,7 +461,7 @@ function openArchiveFromChild(path: string) {
 function handleShortcut(event: KeyboardEvent) {
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
   if (event.key.toLowerCase() !== "f") return;
-  if (archiveExists.value !== true || (encryption.value.encrypted && !encryption.value.unlocked)) return;
+  if (archiveExists.value !== true || !encryptionKnown.value || (encryption.value.encrypted && !encryption.value.unlocked)) return;
   event.preventDefault();
   selectTab("Search");
 }
@@ -459,20 +490,21 @@ onUnmounted(() => {
             v-model="archive"
             placeholder="~/.hb-dispatch"
             spellcheck="false"
+            :disabled="working || jobBusy || boundaryAckBusy || unlocking"
             @keyup.enter="applyArchive"
           />
         </label>
-        <button :disabled="working" @click="applyArchive">
+        <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="applyArchive">
           {{ working ? "Working…" : "Open" }}
         </button>
-        <button :disabled="working" @click="chooseArchiveFolder">Open folder…</button>
+        <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="chooseArchiveFolder">Open folder…</button>
         <button
-          :disabled="working || !archiveExists || (encryption.encrypted && !encryption.unlocked)"
+          :disabled="working || jobBusy || !archiveExists || !encryptionKnown || (encryption.encrypted && !encryption.unlocked)"
           @click="runVerify"
         >
           Verify integrity
         </button>
-        <button v-if="encryption.encrypted && encryption.unlocked" @click="lockArchive">
+        <button v-if="encryption.encrypted && encryption.unlocked" :disabled="working || jobBusy || unlocking" @click="lockArchive">
           Lock
         </button>
         <button
@@ -516,7 +548,7 @@ onUnmounted(() => {
       </p>
       <div v-if="error" class="row">
         <button :disabled="working" @click="refreshArchive">Try again</button>
-        <button :disabled="working" @click="chooseArchiveFolder">Choose another folder…</button>
+        <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="chooseArchiveFolder">Choose another folder…</button>
       </div>
     </section>
 
@@ -582,7 +614,7 @@ onUnmounted(() => {
           <button :disabled="working" @click="createArchive">
             {{ working ? "Creating…" : "Create archive here" }}
           </button>
-          <button :disabled="working" @click="chooseArchiveFolder">Choose another folder…</button>
+          <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="chooseArchiveFolder">Choose another folder…</button>
         </div>
         <p class="meta">
           The wizard offers SQLCipher encryption, a readiness check and a first import.

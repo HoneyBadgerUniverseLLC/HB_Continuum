@@ -512,7 +512,9 @@ def _record(root, record_id):
             'revision_index': row[12], 'revisions': revisions,
             'attachments': attachments if isinstance(attachments, list) else []}
 
-def _verify(root):
+def _verify(root, progress=None, cancel_event=None):
+    """Authenticate and hash the stored message copies, including sealed copies."""
+    from .rawstore import RawStore, RawStoreError
     root = Path(root)
     path = root / 'archive.sqlite3'
     if not path.is_file():
@@ -522,24 +524,23 @@ def _verify(root):
         hashes = [h for h, in conn.execute('SELECT hash FROM messages')]
     finally:
         conn.close()
-    bad = []
-    for h in hashes:
-        if not _valid_hash(h):
-            bad.append(h)
-            continue
-        raw = root / 'raw' / (h + '.eml')
+    directory = root / 'raw'
+    store = None
+    if directory.is_dir() and not directory.is_symlink():
         try:
-            if raw.is_symlink() or not raw.is_file():
-                if not (root / 'raw' / (h + '.eml.enc')).is_file():
-                    bad.append(h)
-                    continue
-            else:
-                with raw.open('rb') as f:
-                    if hashlib.file_digest(f, 'sha256').hexdigest() != h:
-                        bad.append(h)
-        except OSError:
+            store = RawStore(root)
+        except RawStoreError as exc:
+            raise IPCError('VERIFY_FAILED', str(exc)) from None
+    bad = []
+    for index, h in enumerate(hashes, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise IPCError('CANCELLED', 'Integrity verification cancelled')
+        if not _valid_hash(h) or store is None or not store.verify(h):
             bad.append(h)
+        if progress is not None and (index % 64 == 0 or index == len(hashes)):
+            progress(index, len(hashes))
     return {'checked': len(hashes), 'bad': bad}
+
 
 def _health(root):
     """Read-only consistency report; never migrates or writes to the archive."""
@@ -2464,11 +2465,20 @@ class IPCServer:
             if method == 'ping':
                 return _result(request_id, {'pong': True, 'protocol_version': PROTOCOL_VERSION})
             if method == 'encryption_status':
+                # Polling must enforce the deadline without refreshing it, so
+                # an idle desktop clears its visible decrypted workspace.
+                try:
+                    self._enforce_auto_lock()
+                except IPCError as exc:
+                    if exc.code != 'ARCHIVE_LOCKED':
+                        raise
                 return _result(request_id,
                                {**_encryption_status(self.root),
                                 'auto_lock': self._auto_lock_status()})
             if method == 'encryption_unlock':
-                return _result(request_id, _encryption_unlock(self.root, params))
+                result = _encryption_unlock(self.root, params)
+                self._last_activity = _monotonic()
+                return _result(request_id, result)
             if method == 'encryption_keychain_status':
                 return _result(request_id, _encryption_keychain_status(self.root))
             if method == 'encryption_keychain_remember':
@@ -2590,6 +2600,13 @@ class IPCServer:
                 return _result(request_id, _record(self.root, params.get('record_id')))
             if method == 'verify':
                 return _result(request_id, _verify(self.root))
+            if method == 'verify_job':
+                def work(job_id, cancel_event):
+                    def progress(done, total):
+                        self._write(_event('progress', job_id=job_id, done=done,
+                                           total=total, hash='', status='verifying messages'))
+                    return _verify(self.root, progress, cancel_event)
+                return _result(request_id, self._start_job(work))
             if method == 'health':
                 return _result(request_id, _health(self.root))
             if method == 'migrate_status':

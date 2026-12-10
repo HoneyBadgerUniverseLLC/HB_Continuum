@@ -24,15 +24,35 @@ const progress = ref("");
 const streamed = ref("");
 
 let activeJob = "";
+let activeGeneration = "";
 let terminal: JobOutcome | null = null;
 let waiter: ((outcome: JobOutcome) => void) | null = null;
 const recent: any[] = [];
 let unlistenPromise: Promise<UnlistenFn> | null = null;
 
+function finish(outcome: JobOutcome) {
+  if (terminal) return;
+  terminal = outcome;
+  busy.value = false;
+  progress.value = "";
+  if (waiter) {
+    const resolve = waiter;
+    waiter = null;
+    resolve(outcome);
+  }
+}
+
 function apply(payload: any) {
-  if (!activeJob || payload.job_id !== activeJob) return;
+  if (!activeJob || terminal) return;
+  if (payload.engine_generation !== activeGeneration) return;
+  if (payload.event === "engine_exit") {
+    finish({ event: "job_error", code: "ENGINE_EXITED", message: payload.message });
+    return;
+  }
+  if (payload.job_id !== activeJob) return;
   if (payload.event === "progress") {
-    progress.value = `${payload.done}/${payload.total} ${payload.status}`;
+    progress.value = String(payload.total > 0
+      ? payload.done + "/" + payload.total + " " + payload.status : payload.status);
     return;
   }
   if (payload.event === "token") {
@@ -40,19 +60,7 @@ function apply(payload: any) {
     return;
   }
   if (payload.event !== "job_complete" && payload.event !== "job_error") return;
-  if (terminal) return;
-  terminal = {
-    event: payload.event,
-    result: payload.result,
-    code: payload.code,
-    message: payload.message,
-  };
-  busy.value = false;
-  if (waiter) {
-    const resolve = waiter;
-    waiter = null;
-    resolve(terminal);
-  }
+  finish({ event: payload.event, result: payload.result, code: payload.code, message: payload.message });
 }
 
 function handle(payload: any) {
@@ -63,13 +71,16 @@ function handle(payload: any) {
 
 function ensureListener(): Promise<UnlistenFn> {
   if (!unlistenPromise) {
-    unlistenPromise = listen("engine-event", (event) => handle(event.payload));
+    unlistenPromise = listen("engine-event", (event) => handle(event.payload)).catch((error) => {
+      unlistenPromise = null;
+      throw error;
+    });
   }
   return unlistenPromise;
 }
 
 async function cancel() {
-  if (!activeJob) return;
+  if (!activeJob || !busy.value) return;
   try {
     await invoke("cancel", { jobId: activeJob });
   } catch {
@@ -82,6 +93,10 @@ async function start(method: string, params: Record<string, unknown> = {}): Prom
   // Set busy before awaiting the listener so a second concurrent start cannot
   // slip through the busy check while the first is still connecting.
   busy.value = true;
+  activeJob = "";
+  activeGeneration = "";
+  terminal = null;
+  recent.length = 0;
   progress.value = "starting…";
   streamed.value = "";
   try {
@@ -92,15 +107,21 @@ async function start(method: string, params: Record<string, unknown> = {}): Prom
     throw e;
   }
   let jobId: string;
+  let generation: string;
   try {
-    const response = (await invoke(method, params)) as { job_id: string };
+    const response = (await invoke(method, params)) as { job_id: string; engine_generation: string };
     jobId = response.job_id;
+    generation = response.engine_generation;
+    if (typeof jobId !== "string" || !jobId || typeof generation !== "string" || !generation) {
+      throw new Error("Engine did not return a job identifier and session");
+    }
   } catch (e) {
     busy.value = false;
     progress.value = "";
     throw e;
   }
   activeJob = jobId;
+  activeGeneration = generation;
   terminal = null;
   for (const payload of recent) apply(payload);
   if (terminal) return terminal;

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +17,7 @@ struct Engine {
     child: Child,
     stdin: ChildStdin,
     pending: Pending,
+    disconnected: Arc<AtomicBool>,
 }
 
 struct AppState {
@@ -130,12 +131,21 @@ fn spawn_engine(app: &tauri::AppHandle, archive: &str) -> Result<Engine, String>
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let pending_reader = pending.clone();
     let events = app.clone();
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let disconnected_reader = disconnected.clone();
+    let generation = COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
         for line in reader.lines() {
             match line {
                 Ok(line) => {
-                    let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let mut value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    if value.get("result").and_then(|r| r.get("job_id")).and_then(Value::as_str).is_some() {
+                        value["result"]["engine_generation"] = json!(&generation);
+                    }
+                    if value.get("event").is_some() {
+                        value["engine_generation"] = json!(&generation);
+                    }
                     if let Some(id) = value.get("request_id").and_then(|v| v.as_str()) {
                         if let Some(tx) = pending_reader.lock().expect("pending lock").remove(id) {
                             let _ = tx.send(value);
@@ -150,20 +160,36 @@ fn spawn_engine(app: &tauri::AppHandle, archive: &str) -> Result<Engine, String>
         }
         // The engine closed stdout or exited: fail every request still waiting
         // on it rather than leaving callers blocked until their timeout.
+        disconnected_reader.store(true, Ordering::SeqCst);
         let mut pending = pending_reader.lock().expect("pending lock");
         for (_, tx) in pending.drain() {
             let _ = tx.send(json!({
                 "error": {"code": "ENGINE_EXITED", "message": "the engine process exited"}
             }));
         }
+        drop(pending);
+        let _ = events.emit("engine-event", json!({
+            "event": "engine_exit", "engine_generation": generation,
+            "message": "The archive engine disconnected. The operation may be incomplete."
+        }));
     });
-    Ok(Engine { child, stdin, pending })
+    Ok(Engine { child, stdin, pending, disconnected })
 }
 
 fn call(state: &AppState, method: &str, params: Value) -> Result<Value, String> {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
     let (tx, rx) = mpsc::channel();
     let mut guard = state.engine.lock().expect("engine lock");
+    if guard.as_ref().is_some_and(|engine| engine.disconnected.load(Ordering::SeqCst)) {
+        if let Some(mut old) = guard.take() {
+            // A disconnected sidecar can no longer receive IPC. Reap it before
+            // starting a fresh session; encrypted archives reopen locked.
+            if matches!(old.child.try_wait(), Ok(None)) {
+                let _ = old.child.kill();
+                let _ = old.child.wait();
+            }
+        }
+    }
     if guard.is_none() {
         let archive = state.archive.lock().expect("archive lock").clone();
         *guard = Some(spawn_engine(&state.app, &archive)?);
@@ -185,11 +211,16 @@ fn call(state: &AppState, method: &str, params: Value) -> Result<Value, String> 
         engine.pending.lock().expect("pending lock").remove(&id);
         return Err(format!("engine write failed: {e}"));
     }
+    let pending = engine.pending.clone();
     drop(guard);
 
-    let value = rx
-        .recv_timeout(Duration::from_secs(15))
-        .map_err(|e| format!("engine did not respond: {e}"))?;
+    let value = match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(value) => value,
+        Err(e) => {
+            pending.lock().expect("pending lock").remove(&id);
+            return Err(format!("engine did not respond: {e}"));
+        }
+    };
     if let Some(error) = value.get("error") {
         let message = error
             .get("message")
@@ -303,8 +334,8 @@ fn intelligence_retrieve(state: State<AppState>, request: Value) -> Result<Value
 }
 
 #[tauri::command]
-fn intelligence_ask(state: State<AppState>, request: Value) -> Result<Value, String> {
-    call(&state, "intelligence_ask", json!({ "request": request }))
+fn intelligence_ask(state: State<AppState>, request: Value, stream: Option<bool>) -> Result<Value, String> {
+    call(&state, "intelligence_ask", json!({ "request": request, "stream": stream.unwrap_or(false) }))
 }
 
 #[tauri::command]
@@ -515,6 +546,11 @@ fn record(state: State<AppState>, record_id: String) -> Result<Value, String> {
 #[tauri::command]
 fn verify(state: State<AppState>) -> Result<Value, String> {
     call(&state, "verify", json!({}))
+}
+
+#[tauri::command]
+fn verify_job(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "verify_job", json!({}))
 }
 
 #[tauri::command]
@@ -1275,7 +1311,7 @@ pub fn run() {
             message, thread, thread_tree, timeline, timeline_page, dashboard,
             entities, dossier,
             correspondents, relationships,
-            record, verify, health,
+            record, verify, verify_job, health,
             reindex, recover_orphans, migrate_status, backup, verify_backup, restore,
             catalog_reindex,
             facebook_preview, facebook_import,

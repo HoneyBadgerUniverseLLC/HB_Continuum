@@ -400,6 +400,18 @@ class IPCServerTests(unittest.TestCase):
         (self.root/'raw'/(self.h+'.eml')).write_bytes(b'changed')
         self.assertEqual(self.server.handle(request('verify'))['result']['bad'],[self.h])
 
+    def test_verify_job_reports_corrupt_message(self):
+        (self.root/'raw'/(self.h+'.eml')).write_bytes(b'changed')
+        resp = self.server.handle(request('verify_job'))
+        outcome = self.finish_job(resp['result']['job_id'])
+        self.assertEqual(outcome['event'], 'job_complete')
+        self.assertEqual(outcome['result'], {'checked': 1, 'bad': [self.h]})
+
+    def test_verify_does_not_accept_fake_encrypted_copy(self):
+        (self.root/'raw'/(self.h+'.eml')).unlink()
+        (self.root/'raw'/(self.h+'.eml.enc')).write_bytes(b'fake')
+        self.assertEqual(self.server.handle(request('verify'))['result']['bad'], [self.h])
+
     def test_import_eml(self):
         inbox=self.root/'inbox'
         inbox.mkdir()
@@ -1121,6 +1133,31 @@ class AutoLockTests(unittest.TestCase):
         self.assertTrue(report['auto_lock']['enabled'])
         self.assertEqual(report['auto_lock']['idle_limit_seconds'], 120)
         self.assertEqual(report['auto_lock']['seconds_remaining'], 90)
+        encryption.lock(self.root)
+
+    def test_idle_status_poll_locks_and_unlock_restarts_timer(self):
+        import hb_engine.ipc as ipc_module
+        from hb_engine import db, encryption
+        from hb_engine.preferences import load, save
+        if not db.encryption_available():
+            self.skipTest('sqlcipher3 is not installed')
+        password = 'a long enough passphrase'
+        encryption.create(self.root, password)
+        prefs = load(self.root)
+        prefs['auto_lock_minutes'] = 1
+        save(self.root, prefs)
+        server = self._server()
+        server._last_activity = 0.0
+        with mock.patch.object(ipc_module, '_monotonic', return_value=61.0):
+            status = server.handle(request('encryption_status'))['result']
+            self.assertFalse(status['unlocked'])
+            self.assertFalse(db.session_unlocked(self.root))
+            self.assertEqual(server._last_activity, 0.0)
+            unlocked = server.handle(request('encryption_unlock', password=password))
+            self.assertTrue(unlocked['result']['unlocked'])
+            self.assertEqual(server._last_activity, 61.0)
+            self.assertTrue(server.handle(request('encryption_status'))['result']['unlocked'])
+            self.assertIn('result', server.handle(request('stats')))
         encryption.lock(self.root)
 
     def test_countdown_is_disabled_when_auto_lock_is_off(self):

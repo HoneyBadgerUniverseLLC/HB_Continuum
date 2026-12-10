@@ -5,9 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "npm run check:ipc && npm run test:jobs && vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "cd .. && node frontend/node_modules/@tauri-apps/cli/tauri.js"
+    "tauri": "cd .. && node frontend/node_modules/@tauri-apps/cli/tauri.js",
+    "check:ipc": "node check-ipc.mjs",
+    "test:jobs": "node --test test-engine-job.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

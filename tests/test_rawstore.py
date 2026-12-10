@@ -139,6 +139,15 @@ class SealedRawStoreTests(unittest.TestCase):
         self.archive.ingest(message('Verified'))
         self.assertEqual(self.archive.verify(), [])
 
+    def test_ipc_verify_authenticates_encrypted_messages(self):
+        from hb_engine.ipc import _verify
+        digest = self.archive.ingest(message('IPC verification'))
+        self.assertEqual(_verify(self.root), {'checked': 1, 'bad': []})
+        sealed = self.root / 'raw' / f'{digest}.eml.enc'
+        sealed.write_bytes(sealed.read_bytes()[:-20])
+        self.assertEqual(_verify(self.root), {'checked': 1, 'bad': [digest]})
+        self.assertEqual(self.archive.verify(), [digest])
+
     def test_backup_carries_sealed_copies_and_validates(self):
         from hb_engine import backup
         digest = self.archive.ingest(message('Backed up'))

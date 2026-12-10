@@ -6,6 +6,11 @@
 - Keep the desktop closed when encryption status is unknown and refresh the lock countdown after unlock.
 - Increase the base interface font size and show the active archive path.
 - Close archive database connections at their ownership boundary.
+- Repair encryption acknowledgement, advanced search, credential-store unlock and intelligence streaming command wiring.
+- Authenticate and hash sealed message copies during integrity verification; run desktop verification as a background job.
+- Lock the visible workspace at idle expiry, reset the timer on successful unlock, and prevent archive switching during jobs.
+- Recover from disconnected engine sessions and release interrupted jobs with an error instead of leaving the workspace busy.
+- Check literal desktop command names and arguments during frontend builds.
 - Include the v2.5.1 scheduler maintenance changes.
 
 ## v2.5.1 — Scheduled synchronization maintenance

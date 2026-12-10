@@ -33,9 +33,7 @@ def verify_raw(conn, raw):
         if not valid_hash(h): bad.append(h); continue
         try:
             if store is not None:
-                if store.path(h).is_symlink(): bad.append(h); continue
-                data=store.read(h)
-                if hashlib.sha256(data).hexdigest()!=h: bad.append(h)
+                if not store.verify(h): bad.append(h)
                 continue
             path=raw/(h+'.eml')
             if path.is_symlink() or not path.is_file(): bad.append(h); continue
