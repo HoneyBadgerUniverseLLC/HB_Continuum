@@ -31,6 +31,7 @@ const recent: any[] = [];
 const EARLY_TOKEN_LIMIT = 1024 * 1024;
 let earlyTokenChars = 0;
 let earlyTokensTruncated = false;
+let suppressStream = false;
 let unlistenPromise: Promise<UnlistenFn> | null = null;
 
 function finish(outcome: JobOutcome) {
@@ -59,7 +60,7 @@ function apply(payload: any) {
     return;
   }
   if (payload.event === "token") {
-    streamed.value += String(payload.text ?? "");
+    if (!suppressStream) streamed.value += String(payload.text ?? "");
     return;
   }
   if (payload.event !== "job_complete" && payload.event !== "job_error") return;
@@ -80,6 +81,7 @@ function handle(payload: any) {
     if (previous >= 0) recent.splice(previous, 1);
   }
   if (payload.event === "token") {
+    if (suppressStream) return;
     const text = String(payload.text ?? "");
     const available = Math.max(0, EARLY_TOKEN_LIMIT - earlyTokenChars);
     if (text.length > available) earlyTokensTruncated = true;
@@ -129,6 +131,7 @@ async function start(method: string, params: Record<string, unknown> = {}): Prom
   earlyTokensTruncated = false;
   progress.value = "starting…";
   streamed.value = "";
+  suppressStream = false;
   try {
     await ensureListener();
   } catch (e) {
@@ -155,13 +158,29 @@ async function start(method: string, params: Record<string, unknown> = {}): Prom
   terminal = null;
   for (const payload of recent) apply(payload);
   recent.length = 0;
-  if (earlyTokensTruncated) streamed.value += "\n[Early preview truncated; the completed answer is authoritative.]";
+  if (earlyTokensTruncated && !suppressStream) streamed.value += "\n[Early preview truncated; the completed answer is authoritative.]";
   if (terminal) return terminal;
   return new Promise<JobOutcome>((resolve) => {
     waiter = resolve;
   });
 }
 
+function clearSensitiveState() {
+  streamed.value = "";
+  suppressStream = true;
+  earlyTokenChars = 0;
+  earlyTokensTruncated = false;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    if (recent[i].event === "token") recent.splice(i, 1);
+  }
+  if (!busy.value) {
+    terminal = null;
+    recent.length = 0;
+    activeJob = "";
+    activeGeneration = "";
+  }
+}
+
 export function useEngineJob() {
-  return { busy, progress, streamed, start, cancel };
+  return { busy, progress, streamed, start, cancel, clearSensitiveState };
 }
