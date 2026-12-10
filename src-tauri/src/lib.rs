@@ -178,7 +178,6 @@ fn spawn_engine(app: &tauri::AppHandle, archive: &str) -> Result<Engine, String>
 
 fn call(state: &AppState, method: &str, params: Value) -> Result<Value, String> {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
-    let (tx, rx) = mpsc::channel();
     let mut guard = state.engine.lock().expect("engine lock");
     if guard.as_ref().is_some_and(|engine| engine.disconnected.load(Ordering::SeqCst)) {
         if let Some(mut old) = guard.take() {
@@ -195,30 +194,34 @@ fn call(state: &AppState, method: &str, params: Value) -> Result<Value, String> 
         *guard = Some(spawn_engine(&state.app, &archive)?);
     }
     let engine = guard.as_mut().expect("engine present");
-    engine
-        .pending
-        .lock()
-        .expect("pending lock")
-        .insert(id.clone(), tx);
+    let rx = send_request(engine, &id, method, params)?;
+    let pending = engine.pending.clone();
+    drop(guard);
+    receive_response(rx, &pending, &id)
+}
+
+fn send_request(engine: &mut Engine, id: &str, method: &str, params: Value) -> Result<mpsc::Receiver<Value>, String> {
+    let (tx, rx) = mpsc::channel();
+    engine.pending.lock().expect("pending lock").insert(id.to_string(), tx);
     let line = json!({
         "protocol_version": 1,
         "request_id": id,
         "method": method,
         "params": params,
-    })
-    .to_string();
+    }).to_string();
     if let Err(e) = writeln!(engine.stdin, "{line}") {
-        engine.pending.lock().expect("pending lock").remove(&id);
+        engine.pending.lock().expect("pending lock").remove(id);
         return Err(format!("engine write failed: {e}"));
     }
-    let pending = engine.pending.clone();
-    drop(guard);
+    Ok(rx)
+}
 
+fn receive_response(rx: mpsc::Receiver<Value>, pending: &Pending, id: &str) -> Result<Value, String> {
     let value = match rx.recv_timeout(Duration::from_secs(15)) {
         Ok(value) => value,
         Err(e) => {
-            pending.lock().expect("pending lock").remove(&id);
-            return Err(format!("engine did not respond: {e}"));
+            pending.lock().expect("pending lock").remove(id);
+            return Err(format!("Engine response timed out or disconnected ({e}). The operation may still be running or may have completed. Check the archive before retrying."));
         }
     };
     if let Some(error) = value.get("error") {
@@ -1101,6 +1104,10 @@ fn encryption_lock(state: State<AppState>) -> Result<Value, String> {
 
 fn stop_engine(state: &AppState) {
     let mut guard = state.engine.lock().expect("engine lock");
+    stop_engine_locked(&mut guard);
+}
+
+fn stop_engine_locked(guard: &mut Option<Engine>) {
     if let Some(mut engine) = guard.take() {
         let _ = writeln!(
             engine.stdin,
@@ -1248,7 +1255,23 @@ fn preflight_check(state: State<AppState>) -> Result<Value, String> {
 
 #[tauri::command]
 fn set_archive(state: State<AppState>, path: String) -> Result<(), String> {
-    stop_engine(&state);
+    let mut guard = state.engine.lock().expect("engine lock");
+    if let Some(engine) = guard.as_mut() {
+        if !engine.pending.lock().expect("pending lock").is_empty() {
+            return Err("Finish outstanding archive requests before switching.".to_string());
+        }
+        if !engine.disconnected.load(Ordering::SeqCst) {
+            let id = COUNTER.fetch_add(1, Ordering::SeqCst).to_string();
+            let rx = send_request(engine, &id, "archive_can_switch", json!({}))?;
+            // The engine mutex remains held: no new IPC work may enter the
+            // old session after the readiness check.
+            let ready = receive_response(rx, &engine.pending, &id)?;
+            if ready.get("ready").and_then(Value::as_bool) != Some(true) {
+                return Err("Archive did not confirm that it is safe to switch.".to_string());
+            }
+        }
+    }
+    stop_engine_locked(&mut guard);
     *state.archive.lock().expect("archive lock") = path;
     Ok(())
 }

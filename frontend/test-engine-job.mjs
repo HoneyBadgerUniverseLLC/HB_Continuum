@@ -72,3 +72,15 @@ test("malformed job responses never leave the UI busy", async () => {
   assert.equal(h.job.busy.value, false);
 });
 
+test("more than fifty early tokens are retained before the start response", async () => {
+  const h = harness();
+  h.setInvoke(async () => {
+    for (let i = 0; i < 200; i++) {
+      h.emit({ event: "token", job_id: "job", engine_generation: "engine", text: "x" });
+    }
+    h.emit({ event: "job_complete", job_id: "job", engine_generation: "engine", result: 42 });
+    return { job_id: "job", engine_generation: "engine" };
+  });
+  assert.equal((await h.job.start("verify_job")).result, 42);
+  assert.equal(h.job.streamed.value, "x".repeat(200));
+});

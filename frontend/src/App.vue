@@ -88,6 +88,7 @@ const tabHelp: Record<(typeof tabs)[number], string> = {
 };
 
 const archive = ref("~/.hb-dispatch");
+let archiveGeneration = 0;
 const stats = ref<Stats | null>(null);
 const error = ref("");
 const verifyResult = ref<{ checked: number; bad: string[] } | null>(null);
@@ -107,7 +108,7 @@ const archiveExists = ref<boolean | null>(null);
 const encryptionKnown = ref(false);
 /** First launch shows the guided setup; Settings can reopen it. */
 const showWizard = ref(true);
-const boundaryAck = ref(localStorage.getItem("hb.boundaryNotice") === "acknowledged");
+const boundaryAck = ref(false);
 
 const boundaryAckBusy = ref(false);
 const boundaryAckError = ref("");
@@ -119,11 +120,6 @@ async function acknowledgeBoundary() {
   try {
     await invoke("acknowledge_boundary_notice");
     boundaryAck.value = true;
-    try {
-      localStorage.setItem("hb.boundaryNotice", "acknowledged");
-    } catch {
-      // The engine recorded acknowledgement; dismissal still works this session.
-    }
   } catch (e) {
     boundaryAckError.value = String(e);
   } finally {
@@ -132,25 +128,33 @@ async function acknowledgeBoundary() {
 }
 
 async function refreshStats() {
+  const generation = archiveGeneration;
   try {
-    stats.value = (await invoke("stats")) as Stats;
-    error.value = "";
+    const next = (await invoke("stats")) as Stats;
+    if (generation !== archiveGeneration || !encryptionKnown.value ||
+        (encryption.value.encrypted && !encryption.value.unlocked)) return;
+    stats.value = next;
   } catch (e) {
-    error.value = String(e);
+    if (generation === archiveGeneration) error.value = String(e);
   }
 }
 
 async function refreshEncryption() {
+  const generation = archiveGeneration;
   try {
-    encryption.value = (await invoke("encryption_status")) as EncryptionStatus;
+    const next = (await invoke("encryption_status")) as EncryptionStatus;
+    if (generation !== archiveGeneration) return;
+    encryption.value = next;
     encryptionKnown.value = true;
     if (encryption.value.encrypted && !encryption.value.unlocked) {
       stats.value = null;
     }
     await refreshKeychain();
+    if (generation !== archiveGeneration) return;
     if (encryption.value.encrypted && encryption.value.unlocked) startCountdown();
     else stopCountdown();
   } catch (e) {
+    if (generation !== archiveGeneration) return;
     encryptionKnown.value = false;
     stopCountdown();
     error.value = String(e);
@@ -158,17 +162,23 @@ async function refreshEncryption() {
 }
 
 async function refreshKeychain() {
+  const generation = archiveGeneration;
   try {
-    keychain.value = (await invoke("encryption_keychain_status")) as KeychainStatus;
+    const next = (await invoke("encryption_keychain_status")) as KeychainStatus;
+    if (generation === archiveGeneration) keychain.value = next;
   } catch {
-    keychain.value = { available: false, stored: false, service: "" };
+    if (generation === archiveGeneration) keychain.value = { available: false, stored: false, service: "" };
   }
 }
 
 async function refreshArchive() {
   error.value = "";
+  const generation = archiveGeneration;
   try {
-    const status = (await invoke("archive_status")) as { exists: boolean; path: string };
+    const status = (await invoke("archive_status")) as { exists: boolean; path: string; boundary_acknowledged?: boolean };
+    if (generation !== archiveGeneration) return;
+    boundaryAck.value = status.boundary_acknowledged === true;
+    boundaryAckError.value = "";
     archive.value = status.path;
     archiveExists.value = Boolean(status.exists);
     if (!status.exists) {
@@ -184,13 +194,25 @@ async function refreshArchive() {
     // showing content as if the archive were not encrypted.
     encryptionKnown.value = false;
     await refreshEncryption();
+    if (generation !== archiveGeneration) return;
     if (encryptionKnown.value && (!encryption.value.encrypted || encryption.value.unlocked)) {
       await refreshStats();
     }
   } catch (e) {
+    if (generation !== archiveGeneration) return;
     archiveExists.value = null;
     encryptionKnown.value = false;
     error.value = String(e);
+  }
+}
+
+async function retryArchive() {
+  if (working.value || jobBusy.value || unlocking.value || boundaryAckBusy.value) return;
+  working.value = true;
+  try {
+    await refreshArchive();
+  } finally {
+    working.value = false;
   }
 }
 
@@ -204,6 +226,9 @@ async function applyArchive() {
     return;
   }
   error.value = "";
+  archiveGeneration += 1;
+  boundaryAck.value = false;
+  boundaryAckError.value = "";
   verifyResult.value = null;
   stats.value = null;
   password.value = "";
@@ -269,7 +294,7 @@ async function createArchive() {
 }
 
 async function unlockArchive() {
-  if (!password.value) return;
+  if (!password.value || unlocking.value || working.value) return;
   unlocking.value = true;
   error.value = "";
   try {
@@ -304,6 +329,7 @@ async function unlockArchive() {
 }
 
 async function unlockFromKeychain() {
+  if (unlocking.value || working.value) return;
   unlocking.value = true;
   error.value = "";
   try {
@@ -418,6 +444,7 @@ function stopCountdown() {
 
 async function lockArchive() {
   if (working.value || jobBusy.value || unlocking.value) return;
+  working.value = true;
   stopCountdown();
   error.value = "";
   password.value = "";
@@ -425,9 +452,12 @@ async function lockArchive() {
     encryption.value = (await invoke("encryption_lock")) as EncryptionStatus;
     stopCountdown();
     stats.value = null;
+    verifyResult.value = null;
   } catch (e) {
     error.value = String(e);
     await refreshEncryption();
+  } finally {
+    working.value = false;
   }
 }
 
@@ -467,7 +497,7 @@ function handleShortcut(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-  void refreshArchive();
+  void retryArchive();
   window.addEventListener("keydown", handleShortcut);
 });
 onUnmounted(() => {
@@ -547,7 +577,7 @@ onUnmounted(() => {
         {{ error || "Checking the selected archive folder." }}
       </p>
       <div v-if="error" class="row">
-        <button :disabled="working" @click="refreshArchive">Try again</button>
+        <button :disabled="working" @click="retryArchive">Try again</button>
         <button :disabled="working || jobBusy || boundaryAckBusy || unlocking" @click="chooseArchiveFolder">Choose another folder…</button>
       </div>
     </section>

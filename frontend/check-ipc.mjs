@@ -64,4 +64,3 @@ if (errors.length) {
 } else {
   console.log("Desktop command contracts: " + checked + " literal calls checked.");
 }
-

@@ -28,6 +28,9 @@ let activeGeneration = "";
 let terminal: JobOutcome | null = null;
 let waiter: ((outcome: JobOutcome) => void) | null = null;
 const recent: any[] = [];
+const EARLY_TOKEN_LIMIT = 1024 * 1024;
+let earlyTokenChars = 0;
+let earlyTokensTruncated = false;
 let unlistenPromise: Promise<UnlistenFn> | null = null;
 
 function finish(outcome: JobOutcome) {
@@ -64,9 +67,34 @@ function apply(payload: any) {
 }
 
 function handle(payload: any) {
+  if (!busy.value) return;
+  if (activeJob) {
+    apply(payload);
+    return;
+  }
+  // Before the start reply arrives, retain terminal events and coalesce
+  // progress/tokens. The old 50-event FIFO could discard a fast completion.
+  if (payload.event === "progress") {
+    const previous = recent.findIndex(p => p.event === "progress" &&
+      p.job_id === payload.job_id && p.engine_generation === payload.engine_generation);
+    if (previous >= 0) recent.splice(previous, 1);
+  }
+  if (payload.event === "token") {
+    const text = String(payload.text ?? "");
+    const available = Math.max(0, EARLY_TOKEN_LIMIT - earlyTokenChars);
+    if (text.length > available) earlyTokensTruncated = true;
+    if (!available) return;
+    const clipped = text.slice(0, available);
+    earlyTokenChars += clipped.length;
+    const last = recent[recent.length - 1];
+    if (last?.event === "token" && last.job_id === payload.job_id &&
+        last.engine_generation === payload.engine_generation) {
+      last.text += clipped;
+      return;
+    }
+    payload = { ...payload, text: clipped };
+  }
   recent.push(payload);
-  if (recent.length > 50) recent.shift();
-  apply(payload);
 }
 
 function ensureListener(): Promise<UnlistenFn> {
@@ -97,6 +125,8 @@ async function start(method: string, params: Record<string, unknown> = {}): Prom
   activeGeneration = "";
   terminal = null;
   recent.length = 0;
+  earlyTokenChars = 0;
+  earlyTokensTruncated = false;
   progress.value = "starting…";
   streamed.value = "";
   try {
@@ -124,6 +154,8 @@ async function start(method: string, params: Record<string, unknown> = {}): Prom
   activeGeneration = generation;
   terminal = null;
   for (const payload of recent) apply(payload);
+  recent.length = 0;
+  if (earlyTokensTruncated) streamed.value += "\n[Early preview truncated; the completed answer is authoritative.]";
   if (terminal) return terminal;
   return new Promise<JobOutcome>((resolve) => {
     waiter = resolve;

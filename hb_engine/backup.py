@@ -12,7 +12,7 @@ import json
 import shutil
 import sqlite3
 import tempfile
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, ExitStack, nullcontext
 from pathlib import Path
 
 from . import db as db_service
@@ -26,7 +26,7 @@ from .sync_lock import sync_lock
 # be silently omitted from preservation.
 DATABASES = tuple(name for _, name in _DATABASES)
 CONFIG = ('preferences.json', 'schedule.json', 'schedule-status.json',
-          '.hb-encryption.json')
+          '.hb-encryption.json', 'boundary-notice.log')
 MANIFEST = 'backup-manifest.json'
 MANIFEST_VERSION = 2
 OBJECTS_DIR = 'objects'
@@ -207,6 +207,8 @@ def _validate_objects(root, manifest, key, content_key):
     catalog_ids = {row['object_id'] for row in catalog}
     version = manifest.get('version')
     if not catalog_ids:
+        if any(rel.startswith(OBJECTS_DIR + '/') for rel in manifest['files']):
+            raise ValueError('Backup contains an uncommitted or orphaned object')
         if version == MANIFEST_VERSION and manifest.get('objects'):
             raise ValueError(
                 'Backup manifest records managed objects the catalog does not contain')
@@ -272,6 +274,8 @@ def validate_snapshot(root, key=None, content_key=None):
         path = root / name
         if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or digest(path) != recorded:
             raise ValueError('Backup hash mismatch: ' + name)
+    encrypted = is_encrypted_archive(root)
+    resolved_content_key = _resolve_content_key(root, key, content_key)
     for name in DATABASES:
         if name not in expected:
             if name == 'archive.sqlite3':
@@ -287,11 +291,38 @@ def validate_snapshot(root, key=None, content_key=None):
                 indexed = [h for h, in db.execute('SELECT hash FROM search')]
                 if hashes != set(indexed) or len(set(indexed)) != len(indexed):
                     raise ValueError('Search index mismatch')
-                for h in hashes:
-                    plain = expected.get('raw/' + h + '.eml')
-                    sealed = expected.get('raw/' + h + '.eml.enc')
-                    if plain != h and sealed is None:
+                from .mime_index import index_text
+                tables = {t for t, in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                for h, subject, sender, body, si_subject, si_sender, si_body in db.execute(
+                        'SELECT m.hash,m.subject,m.sender,m.body,s.subject,s.sender,s.body '
+                        'FROM messages m JOIN search s ON m.hash=s.hash'):
+                    if not isinstance(h, str) or not _is_hex(h, 64):
+                        raise ValueError('Invalid message hash')
+                    plain = 'raw/' + h + '.eml'
+                    sealed = plain + '.enc'
+                    if encrypted:
+                        if plain in expected or sealed not in expected or resolved_content_key is None:
+                            raise ValueError('Original sealed message missing or unsafe: ' + h)
+                        try:
+                            with (root / sealed).open('rb') as handle:
+                                measured = objects_crypto.verify_stream(handle, bytes(resolved_content_key), 'raw:' + h)
+                        except objects_crypto.ObjectAuthenticationError as exc:
+                            raise ValueError('Original sealed message failed authentication: ' + h) from exc
+                        if measured['content_hash'] != h:
+                            raise ValueError('Original sealed message hash mismatch: ' + h)
+                    elif sealed in expected or expected.get(plain) != h:
                         raise ValueError('Original message missing or altered: ' + h)
+                    attachments = []
+                    if 'attachment_index' in tables:
+                        attachments = db.execute(
+                            'SELECT part,filename,mime,content FROM attachment_index WHERE hash=? ORDER BY part',
+                            (h,)).fetchall()
+                    indexed_body = index_text(body or '', attachments)
+                    # Early schema-1 snapshots indexed the body alone.
+                    permitted = (indexed_body, body or '') if 'attachment_index' not in tables else (indexed_body,)
+                    if (si_subject or '') != (subject or '') or (si_sender or '') != (sender or '') or (si_body or '') not in permitted:
+                        raise ValueError('Search index content mismatch: ' + h)
             elif name == 'catalog.sqlite3':
                 tables = {t for t, in db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -300,19 +331,21 @@ def validate_snapshot(root, key=None, content_key=None):
                     indexed = [rowid for rowid, in db.execute('SELECT rowid FROM record_search')]
                     if records != set(indexed) or len(set(indexed)) != len(indexed):
                         raise ValueError('Catalog search index mismatch')
-                    try:
-                        stale = db.execute(
-                            'SELECT count(*) FROM records r '
-                            'JOIN record_search s ON s.rowid = r.rowid '
-                            "WHERE coalesce(r.body,'') != coalesce(s.body,'') "
-                            "OR coalesce(r.actor,'') != coalesce(s.actor,'') "
-                            "OR coalesce(r.attachments_text,'') != coalesce(s.attachments_text,'')"
-                        ).fetchone()[0]
-                    except sqlite3.OperationalError:
-                        stale = 0
+                    record_columns = {r[1] for r in db.execute('PRAGMA table_info(records)')}
+                    index_columns = {r[1] for r in db.execute('PRAGMA table_info(record_search)')}
+                    fields = ['body', 'actor']
+                    if 'attachments_text' in record_columns or 'attachments_text' in index_columns:
+                        if 'attachments_text' not in record_columns or 'attachments_text' not in index_columns:
+                            raise ValueError('Catalog search index schema mismatch')
+                        fields.append('attachments_text')
+                    conditions = ' OR '.join(
+                        f"coalesce(r.{field},'') != coalesce(s.{field},'')" for field in fields)
+                    stale = db.execute(
+                        'SELECT count(*) FROM records r JOIN record_search s ON s.rowid = r.rowid WHERE '
+                        + conditions).fetchone()[0]
                     if stale:
                         raise ValueError('Catalog search index content mismatch')
-    _validate_objects(root, manifest, key, _resolve_content_key(root, key, content_key))
+    _validate_objects(root, manifest, key, resolved_content_key)
     return {'files': len(expected), 'verified': True, 'version': version}
 
 def publish_stage(stage, dest):
@@ -332,6 +365,49 @@ def publish_stage(stage, dest):
     except BaseException:
         shutil.rmtree(dest)
         raise
+
+@contextmanager
+def _source_snapshot_guard(root, key):
+    """Detect independent database/config writers during snapshot assembly.
+
+    SQLite data_version changes when another connection commits, including
+    WAL writers. Retain the observer connections until the stage is complete.
+    This complements the cooperative lock for clients not using that lock.
+    """
+    def identity(path):
+        if path.is_symlink():
+            raise ValueError('Unsafe source snapshot path')
+        if not path.exists():
+            return None
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino
+
+    def config_state():
+        return {name: (identity(root / name),
+                       digest(root / name) if (root / name).is_file() else None)
+                for name in CONFIG}
+
+    with ExitStack() as stack:
+        observers = {}
+        identities = {}
+        for name in DATABASES:
+            path = root / name
+            identities[name] = identity(path)
+            if identities[name] is not None:
+                db = stack.enter_context(closing(connect(path, key=key)))
+                observers[name] = (db, db.execute('PRAGMA data_version').fetchone()[0])
+        original_config = config_state()
+
+        def ensure_unchanged():
+            if any(identity(root / name) != prior for name, prior in identities.items()):
+                raise ValueError('Archive database set changed during backup; retry')
+            for db, version in observers.values():
+                if db.execute('PRAGMA data_version').fetchone()[0] != version:
+                    raise ValueError('Archive changed during backup; retry when other operations finish')
+            if config_state() != original_config:
+                raise ValueError('Archive configuration changed during backup; retry')
+        yield ensure_unchanged
+
 
 def backup(root, destination, *, lock=True):
     """Copy an archive into a verified snapshot directory.
@@ -361,7 +437,8 @@ def backup(root, destination, *, lock=True):
         raise ValueError('Unsafe source objects directory')
     dest.parent.mkdir(parents=True, exist_ok=True)
     lock_context = sync_lock(root) if lock else nullcontext()
-    with lock_context, tempfile.TemporaryDirectory(dir=dest.parent, prefix='.hb-backup-') as tmp:
+    with lock_context, _source_snapshot_guard(root, key) as ensure_unchanged, \
+            tempfile.TemporaryDirectory(dir=dest.parent, prefix='.hb-backup-') as tmp:
         stage = Path(tmp)
         (stage / 'raw').mkdir(mode=0o700)
         for name in DATABASES:
@@ -376,12 +453,12 @@ def backup(root, destination, *, lock=True):
                 shutil.copy2(root / name, stage / name)
                 if name == DESCRIPTOR_NAME:
                     (stage / name).chmod(0o600)
+        from .rawstore import RawStore
+        store = RawStore(root)
         with closing(connect(stage / 'archive.sqlite3', key=key)) as db:
             for h, in db.execute('SELECT hash FROM messages'):
                 if len(h) != 64 or any(c not in _HEX for c in h):
                     raise ValueError('Invalid message hash')
-                from .rawstore import RawStore
-                store = RawStore(root)
                 source = store.path(h)
                 if source.is_symlink() or not source.is_file():
                     raise ValueError('Original message missing: ' + h)
@@ -394,8 +471,8 @@ def backup(root, destination, *, lock=True):
             if not _is_hex(object_id, 64):
                 raise ValueError('Invalid object id: ' + object_id)
             source = root / _object_relpath(object_id)
-            if source.is_symlink() or not source.is_file():
-                raise ValueError('Original object missing: ' + object_id)
+            if any(parent.is_symlink() for parent in (source, source.parent, source.parent.parent)) or not source.is_file():
+                raise ValueError('Original object missing or unsafe: ' + object_id)
             target = stage / _object_relpath(object_id)
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copyfile(source, target)
@@ -413,6 +490,7 @@ def backup(root, destination, *, lock=True):
                 'This backup contains plaintext databases, raw message copies and '
                 'managed objects. Files imported in Reference mode are not included '
                 'and must be backed up separately.')
+        ensure_unchanged()
         publish_stage(stage, dest)
         return result
 

@@ -25,7 +25,7 @@ SHUTDOWN_JOIN_SECONDS = 5
 # cannot hold an idle archive open.
 PASSIVE_METHODS = frozenset({
     'ping', 'shutdown', 'encryption_status', 'encryption_unlock',
-    'archive_status', 'archive_manager', 'encryption_keychain_status'})
+    'archive_status', 'archive_manager', 'archive_can_switch', 'encryption_keychain_status'})
 
 def _error(request_id, code, message):
     return {'protocol_version': PROTOCOL_VERSION, 'request_id': request_id,
@@ -121,6 +121,7 @@ def _archive_status(root):
     root = Path(root).expanduser()
     return {
         'path': str(root),
+        'boundary_acknowledged': _boundary_notice_acknowledged(root),
         'exists': ((root / 'archive.sqlite3').is_file()
                    and not (root / 'archive.sqlite3').is_symlink()),
         'databases': {
@@ -757,6 +758,29 @@ def _thread_tree(root, params):
     return result
 
 
+def _boundary_notice_acknowledged(root):
+    """Read archive-local acknowledgement; invalid or absent logs do not count."""
+    root = Path(root).expanduser()
+    path = root / 'boundary-notice.log'
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with path.open('r', encoding='utf-8') as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(record, dict)
+                        and record.get('notice') == 'encryption-boundary-v1'
+                        and isinstance(record.get('archive'), str)
+                        and Path(record['archive']).expanduser().resolve() == root.resolve()):
+                    return True
+    except (OSError, UnicodeError, RuntimeError):
+        return False
+    return False
+
+
 def _acknowledge_boundary_notice(root):
     """Record that the user accepted the encryption boundary notice.
 
@@ -766,6 +790,8 @@ def _acknowledge_boundary_notice(root):
     """
     import datetime
     path = Path(root).expanduser() / 'boundary-notice.log'
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise IPCError('NOTICE_LOG_UNWRITABLE', 'unsafe acknowledgement log')
     record = {
         'acknowledged_at': datetime.datetime.now(datetime.timezone.utc)
                                    .isoformat(timespec='seconds'),
@@ -1998,14 +2024,23 @@ class IPCServer:
         def runner():
             try:
                 result = work(job_id, cancel_event)
-                self._write(_event('job_complete', job_id=job_id, result=result))
+                outcome = _event('job_complete', job_id=job_id, result=result)
             except IPCError as exc:
-                self._write(_event('job_error', job_id=job_id, code=exc.code, message=str(exc)))
+                outcome = _event('job_error', job_id=job_id, code=exc.code, message=str(exc))
             except Exception as exc:
-                self._write(_event('job_error', job_id=job_id, code='INTERNAL_ERROR',
-                                   message=type(exc).__name__ + ': ' + str(exc)))
+                outcome = _event('job_error', job_id=job_id, code='INTERNAL_ERROR',
+                                 message=type(exc).__name__ + ': ' + str(exc))
             finally:
-                job['done'] = True
+                # A completed operation is activity. Update before exposing the
+                # terminal event, so idle expiry does not race with completion.
+                self._last_activity = _monotonic()
+            line = json.dumps(outcome, ensure_ascii=False)
+            with self._lock:
+                try:
+                    self.out.write(line + '\n')
+                finally:
+                    job['done'] = True
+                self.out.flush()
 
         job['thread'] = threading.Thread(target=runner, daemon=True)
         job['thread'].start()
@@ -2493,6 +2528,10 @@ class IPCServer:
                 return _result(request_id, _encryption_lock(self.root))
             if method == 'archive_status':
                 return _result(request_id, _archive_status(self.root))
+            if method == 'archive_can_switch':
+                if any(not job['done'] for job in self._jobs.values()):
+                    raise IPCError('ARCHIVE_BUSY', 'Finish active archive jobs before switching')
+                return _result(request_id, {'ready': True})
             if method == 'archive_manager':
                 return _result(request_id, _archive_manager(self.root))
             if method == 'object_preview':

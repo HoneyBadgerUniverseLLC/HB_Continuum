@@ -264,6 +264,8 @@ def read_stream(source, content_key, object_id):
         if summary.get('sha256') != digest.hexdigest():
             raise ObjectAuthenticationError(
                 'object content hash does not match its terminal record')
+        if source.read(1):
+            raise ObjectAuthenticationError('unexpected bytes after terminal record')
         return
 
 

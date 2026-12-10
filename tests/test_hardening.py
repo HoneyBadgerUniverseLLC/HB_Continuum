@@ -170,6 +170,31 @@ class HardeningTests(unittest.TestCase):
         manifest_path.write_text(json.dumps(manifest))
         with self.assertRaises(ValueError): validate_snapshot(snapshot)
 
+    def test_backup_refuses_independent_database_commit_during_copy(self):
+        from hb_engine import backup as backup_module
+        from unittest.mock import patch
+        self.a.ingest(b'Subject: stable\r\n\r\nbody')
+        original = backup_module.copydb
+        def copy_then_change(source, target, key=None):
+            original(source, target, key=key)
+            if source.name == 'archive.sqlite3':
+                with self.a.db:
+                    self.a.db.execute("UPDATE messages SET date='changed'")
+        destination = self.root / 'concurrent'
+        with patch.object(backup_module, 'copydb', side_effect=copy_then_change):
+            with self.assertRaisesRegex(ValueError, 'Archive changed during backup'):
+                backup(self.a.root, destination)
+        self.assertFalse(destination.exists())
+
+    def test_backup_refuses_stale_email_index(self):
+        h = self.a.ingest(b'Subject: original\r\n\r\nbody')
+        with self.a.db:
+            self.a.db.execute('UPDATE search SET body=? WHERE hash=?', ('incorrect', h))
+        destination = self.root / 'bad-index'
+        with self.assertRaisesRegex(ValueError, 'Search index content mismatch'):
+            backup(self.a.root, destination)
+        self.assertFalse(destination.exists())
+
     def test_backup_and_restore_round_trip(self):
         h=self.a.ingest(b'Subject: preserved\r\n\r\nhello')
         snapshot=self.root/'snapshot'; restored=self.root/'restored'

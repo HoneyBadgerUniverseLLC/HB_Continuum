@@ -11,6 +11,10 @@
 - Lock the visible workspace at idle expiry, reset the timer on successful unlock, and prevent archive switching during jobs.
 - Recover from disconnected engine sessions and release interrupted jobs with an error instead of leaving the workspace busy.
 - Check literal desktop command names and arguments during frontend builds.
+- Authenticate sealed messages during backup and restore, detect stale email and catalog search indexes, and reject trailing ciphertext.
+- Refuse snapshot publication if independent database commits or configuration changes are detected during copying.
+- Preserve archive-local encryption acknowledgement records; prevent switching while the engine reports active jobs.
+- Restart the idle timer on completed operations, preserve early streamed output, and distinguish uncertain IPC timeouts from confirmed failures.
 - Include the v2.5.1 scheduler maintenance changes.
 
 ## v2.5.1 — Scheduled synchronization maintenance
