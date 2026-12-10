@@ -168,6 +168,38 @@ class RunTests(IntakeFixture):
         self.assertGreaterEqual(imported, 1)
         self.assertLessEqual(imported, 2)
 
+    def test_document_importer_cancellation_propagates(self):
+        from unittest.mock import patch
+        from hb_engine import documents
+        self.write_documents()
+        original = documents.import_files
+
+        def cancelled(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result['cancelled'] = True
+            return result
+
+        with patch.object(documents, 'import_files', side_effect=cancelled):
+            report = intake.run([str(self.export / 'documents')], self.root)
+        self.assertTrue(report['cancelled'])
+        self.assertEqual(report['status'], 'cancelled')
+
+    def test_document_import_errors_need_attention(self):
+        from unittest.mock import patch
+        from hb_engine import documents
+        self.write_documents()
+        original = documents.import_files
+
+        def incomplete(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result['errors'].append({'error': 'synthetic import failure'})
+            return result
+
+        with patch.object(documents, 'import_files', side_effect=incomplete):
+            report = intake.run([str(self.export / 'documents')], self.root)
+        self.assertEqual(report['status'], 'needs_attention')
+        self.assertTrue(report['totals']['errors'])
+
     def test_run_never_touches_the_source_files(self):
         self.write_emails()
         before = {path: path.stat().st_mtime_ns
