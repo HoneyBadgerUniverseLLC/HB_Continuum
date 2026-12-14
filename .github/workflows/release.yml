@@ -28,7 +28,7 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             artifact: hb-continuum-cli-macos-arm64
           - os: ubuntu-22.04
             artifact: hb-continuum-cli-linux-x86_64
@@ -80,7 +80,7 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             bundles: dmg
           - os: ubuntu-22.04
