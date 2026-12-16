@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Authenticated, chunked encryption for managed archive objects.
 
 A preserved object is written as a header followed by authenticated records::

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Inspect several archives and plan a consolidated destination.
 
 Consolidation has to answer "what would happen" before it changes anything, so

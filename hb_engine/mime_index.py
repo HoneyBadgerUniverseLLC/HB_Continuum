@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Bounded, offline MIME extraction for indexing.
 
 HTML is reduced to text and never rendered, remote references are never

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Versioned, newline-delimited JSON IPC for the desktop shell.
 
 One JSON object per line. Requests carry a protocol_version, request_id,

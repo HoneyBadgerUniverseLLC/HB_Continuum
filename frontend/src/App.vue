@@ -160,6 +160,8 @@ async function refreshEncryption() {
   } catch (e) {
     if (generation !== archiveGeneration) return;
     encryptionKnown.value = false;
+    stats.value = null;
+    verifyResult.value = null;
     stopCountdown();
     error.value = String(e);
   }
