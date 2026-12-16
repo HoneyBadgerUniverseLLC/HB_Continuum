@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Local document ingestion into the source-independent catalog.
 
 Plain text, Markdown, CSV and JSON use built-in UTF-8 extraction. PDF and

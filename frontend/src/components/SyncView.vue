@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { useEngineJob } from "../composables/useEngineJob";
 
 const props = defineProps<{ onError: (message: string) => void; onChanged: () => void }>();
 
@@ -8,6 +9,7 @@ const profiles = ref<Record<string, any>>({});
 const status = ref<Record<string, any>>({});
 const notice = ref("");
 const jobState = ref("");
+const { busy, progress, start } = useEngineJob();
 const draft = ref({
   name: "",
   host: "",
@@ -64,27 +66,25 @@ async function toggle(name: string, enabled: boolean) {
 
 async function runNow(name: string) {
   notice.value = "";
-  jobState.value = `Running ${name}…`;
+  jobState.value = "";
   try {
-    await invoke("schedule_run", { name });
-    pollJob();
+    const outcome = await start("schedule_run", { name });
+    if (outcome.event === "job_error") {
+      props.onError(String(outcome.message || "Sync failed"));
+      return;
+    }
+    // The job result is the per-profile status map; report the profile that
+    // was actually requested rather than the first profile in the list.
+    const result = outcome.result ?? {};
+    const entry = result[name];
+    jobState.value = entry && entry.status
+      ? `${name}: ${entry.status}`
+      : `${name}: finished`;
+    await refresh();
+    props.onChanged();
   } catch (e) {
-    jobState.value = "";
     props.onError(String(e));
   }
-}
-
-function pollJob() {
-  setTimeout(async () => {
-    await refresh();
-    const entry = Object.values(status.value)[0];
-    if (entry && entry.status && !String(entry.status).startsWith("running")) {
-      jobState.value = String(entry.status);
-      props.onChanged();
-    } else {
-      pollJob();
-    }
-  }, 1500);
 }
 
 refresh();
@@ -105,6 +105,7 @@ refresh();
       (<code>dispatch sync</code>).
     </p>
     <p v-if="notice" class="notice">{{ notice }}</p>
+    <p v-if="busy" class="meta job-progress" aria-live="polite">{{ progress || "Working…" }}</p>
     <p v-if="jobState" class="meta">{{ jobState }}</p>
 
     <h3>Profiles</h3>
@@ -114,10 +115,10 @@ refresh();
         <span class="meta">{{ profile.user }} @ {{ profile.host }} · {{ profile.folders.join(", ") }}</span>
         <span class="meta">{{ profile.minutes ? "every " + profile.minutes + " min" : "daily " + profile.daily }}</span>
         <span class="meta">{{ (status[name] && status[name].status) || "not run" }}</span>
-        <button @click="toggle(String(name), !!profile.enabled)">
+        <button @click="toggle(String(name), !!profile.enabled)" :disabled="busy">
           {{ profile.enabled ? "Disable" : "Enable" }}
         </button>
-        <button @click="runNow(String(name))">Run now</button>
+        <button @click="runNow(String(name))" :disabled="busy">Run now</button>
       </li>
     </ul>
 
@@ -188,6 +189,9 @@ button {
 }
 .notice {
   color: var(--hb-success-text);
+}
+.job-progress {
+  font-variant-numeric: tabular-nums;
 }
 .inline {
   display: flex;

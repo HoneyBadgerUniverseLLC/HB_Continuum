@@ -137,7 +137,7 @@ async function run(nextOffset = 0) {
   loading.value = true;
   try {
     offset.value = nextOffset;
-    result.value = (await invoke("searchAdvanced", {
+    result.value = (await invoke("search_advanced", {
       query: payload(tree.value),
       sources: sources.value,
       limit: limit.value,

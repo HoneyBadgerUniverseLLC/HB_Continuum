@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Versioned, transactional schema migrations for the local databases.
 
 Schema-creating statements are idempotent (`IF NOT EXISTS`), so version 1 is

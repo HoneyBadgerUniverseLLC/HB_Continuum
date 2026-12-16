@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Managed object repository: the archive's own copy of preserved material.
 
 Phase 1 of the managed-storage foundation. An archive can treat source material

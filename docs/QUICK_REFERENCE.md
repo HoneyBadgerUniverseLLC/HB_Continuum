@@ -202,7 +202,7 @@ every `v*.*.*` tag. To build locally:
 make venv           # dev + bundled requirements in .venv
 make sidecar        # frozen engine with a capabilities smoke test
 make desktop        # native bundles for this machine
-make install-cli    # or: scripts/install.sh --from-release v2.5.1
+make install-cli    # or: scripts/install.sh --from-release v2.6.0
 ```
 
 Equivalent by hand:

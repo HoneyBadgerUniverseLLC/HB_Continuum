@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Cooperative cross-platform write lock for an archive directory.
 
 Only one process may perform an archive-mutating operation (ingest, sync,
