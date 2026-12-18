@@ -20,6 +20,6 @@ Keep independent backups. Hashes detect changes, not authenticity. Exports and f
 
 [Tutorial](docs/TUTORIAL.md) | [CLI and build reference](docs/QUICK_REFERENCE.md) | [Installation](docs/PACKAGING.md) | [Encryption](docs/ENCRYPTION.md) | [Security](SECURITY.md) | [Platform testing](PLATFORM_QUALIFICATION.md) | [Roadmap](docs/ROADMAP.md)
 
-Honey Badger Universe LLC. [GPL-3.0-only](LICENSE). Prior MIT releases retain their original license rights. Copyright (c) 2026 Honey Badger Universe.
+Honey Badger Universe LLC. [GPL-3.0-only](LICENSE). Prior MIT releases retain their original license rights. Copyright (c) 2026 Honey Badger Universe. The [archived MIT text](LICENSE-MIT-LEGACY) records that earlier grant; it does not license the current tree.
 
 [Contributor guidance](AGENTS.md) | [Community conduct](CODE_OF_CONDUCT.md)
