@@ -75,8 +75,46 @@ def node_text(node):
         pass
     return value
 
+def current_frame():
+    global frame
+    hits = [n for n in walk(a11y.Registry.getDesktop(0))
+            if role(n) == "frame" and name(n) == "HB Continuum" and shown(n)]
+    frame = hits[0] if len(hits) == 1 else None
+    return frame
+
+def current_nodes():
+    fresh = current_frame()
+    return walk(fresh) if fresh is not None else ()
+
 def tree_text():
-    return " ".join(" ".join(node_text(n).split()) for n in walk(frame) if shown(n))
+    return " ".join(" ".join(node_text(n).split()) for n in current_nodes() if shown(n))
+
+def visible_window():
+    result = subprocess.run(["xdotool", "search", "--onlyvisible",
+                             "--name", "^HB Continuum$"],
+                            capture_output=True, text=True, timeout=5)
+    ids = result.stdout.split()
+    return ids[0] if result.returncode == 0 and len(ids) == 1 else None
+
+def unique_available(predicate):
+    matches = [n for n in current_nodes() if predicate(n)]
+    if len(matches) != 1:
+        return None
+    node = matches[0]
+    if not state(node, a11y.STATE_VISIBLE) or not state(node, a11y.STATE_SENSITIVE):
+        return None
+    if not shown(node):
+        # A real native scroll/focus request, never activate a hidden control.
+        component = node.queryComponent()
+        try:
+            component.scrollTo(a11y.SCROLL_ANYWHERE)
+        except Exception:
+            pass
+        if not shown(node):
+            component.grabFocus()
+        # Reacquire after the viewport changes or WebKit replaces the tree.
+        return None
+    return node
 
 def wait_for(description, predicate, seconds=90):
     end = time.monotonic() + seconds
@@ -95,10 +133,8 @@ def wait_for(description, predicate, seconds=90):
 
 def button(label):
     def find():
-        candidates = [n for n in walk(frame)
-                      if name(n).strip() == label and role(n) in ("push button", "button")
-                      and shown(n) and state(n, a11y.STATE_SENSITIVE)]
-        return candidates[0] if len(candidates) == 1 else None
+        return unique_available(lambda n: name(n).strip() == label
+                                and role(n) in ("push button", "button"))
     node = wait_for("unique enabled button " + label, find)
     action = node.queryAction()
     if not any(action.doAction(i) for i in range(action.nActions)
@@ -113,24 +149,29 @@ def expect(pattern):
 
 def input_text(placeholder, value):
     def find():
-        candidates = []
-        for n in walk(frame):
-            if role(n) not in ("entry", "text") or not shown(n) or not state(n, a11y.STATE_EDITABLE):
-                continue
+        def matches(n):
+            if role(n) not in ("entry", "text") or not state(n, a11y.STATE_EDITABLE):
+                return False
             fields = [name(n), getattr(n, "description", "") or ""]
             try:
                 fields.extend(n.getAttributes())
             except Exception:
                 pass
-            if any(placeholder.casefold() in f.casefold() for f in fields):
-                candidates.append(n)
-        return candidates[0] if len(candidates) == 1 else None
+            return any(placeholder.casefold() in f.casefold() for f in fields)
+        return unique_available(matches)
     node = wait_for("unique editable field " + placeholder, find)
     if not node.queryComponent().grabFocus():
         raise RuntimeError("Failed to focus accessible editable field: " + placeholder)
+    def focused_field():
+        fresh = find()
+        return fresh if fresh is not None and state(fresh, a11y.STATE_FOCUSED) else None
+    wait_for("actual focused editable field " + placeholder, focused_field)
     subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+a"], check=True)
     subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "2", value], check=True)
-    wait_for("typed value retained", lambda: node.queryText().getText(0, -1) == value)
+    def retained():
+        fresh = focused_field()
+        return fresh is not None and fresh.queryText().getText(0, -1) == value
+    wait_for("typed value retained", retained)
     print("Keyboard entry verified:", placeholder, flush=True)
 
 def engine_pids():
@@ -156,18 +197,16 @@ def launch(label):
                                    stderr=subprocess.STDOUT, start_new_session=True)
     finally:
         log.close()
-    def find_frame():
-        hits = [n for n in walk(a11y.Registry.getDesktop(0))
-                if role(n) == "frame" and name(n) == "HB Continuum" and shown(n)]
-        return hits[0] if len(hits) == 1 else None
-    frame = wait_for("actual accessible HB Continuum window", find_frame)
-    windows = subprocess.check_output(["xdotool", "search", "--onlyvisible",
-                                       "--name", "^HB Continuum$"], text=True).split()
-    if len(windows) != 1:
-        raise RuntimeError(f"Expected one visible exact title, got {windows}")
-    subprocess.run(["xdotool", "windowactivate", "--sync", windows[0]], check=True, timeout=10)
-    subprocess.run(["xdotool", "windowsize", windows[0], "1500", "1000"], check=True)
-    print("Native visible window:", windows[0], "owned app PID:", process.pid, flush=True)
+    def mapped_frame():
+        current = current_frame()
+        window = visible_window()
+        return (current, window) if current is not None and window else None
+    frame, window = wait_for("unique accessible and X11-mapped HB Continuum window", mapped_frame)
+    subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True, timeout=10)
+    subprocess.run(["xdotool", "windowmove", window, "0", "0"], check=True, timeout=10)
+    subprocess.run(["xdotool", "windowsize", window, "1500", "1000"], check=True, timeout=10)
+    wait_for("window remains mapped after resize", lambda: visible_window() == window)
+    print("Native visible window:", window, "owned app PID:", process.pid, flush=True)
 
 def verify_engine():
     pids = wait_for("real packaged engine child", engine_pids)
@@ -242,12 +281,21 @@ try:
     print("CONTINUUM INSTALLED GUI LIFECYCLE PASS", flush=True)
 except Exception:
     traceback.print_exc()
-    if frame is not None:
-        try:
-            (evidence / "accessibility-tree.txt").write_text("\n".join(
-                f"{role(n)} | {name(n)} | {node_text(n)[:300]}" for n in walk(frame)), encoding="utf-8")
-        except Exception:
-            pass
+    try:
+        def describe(n):
+            states = " ".join(label for label, value in [
+                ("visible", a11y.STATE_VISIBLE), ("showing", a11y.STATE_SHOWING),
+                ("sensitive", a11y.STATE_SENSITIVE), ("focused", a11y.STATE_FOCUSED),
+                ("editable", a11y.STATE_EDITABLE)] if state(n, value))
+            try:
+                bounds = str(n.queryComponent().getExtents(a11y.DESKTOP_COORDS))
+            except Exception:
+                bounds = "unavailable"
+            return f"{role(n)} | {name(n)} | states={states} | bounds={bounds} | {node_text(n)[:300]}"
+        (evidence / "accessibility-tree.txt").write_text("\n".join(
+            describe(n) for n in current_nodes()), encoding="utf-8")
+    except Exception:
+        pass
     subprocess.run(["import", "-window", "root", str(evidence / "failure.png")], timeout=10, check=False)
     raise
 finally:
