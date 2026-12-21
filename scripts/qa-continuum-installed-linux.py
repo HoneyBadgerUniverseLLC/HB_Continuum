@@ -150,7 +150,7 @@ def expect(pattern):
 def input_text(placeholder, value):
     def find():
         def matches(n):
-            if role(n) not in ("entry", "text") or not state(n, a11y.STATE_EDITABLE):
+            if role(n) not in ("entry", "text", "embedded") or not state(n, a11y.STATE_EDITABLE):
                 return False
             fields = [name(n), getattr(n, "description", "") or ""]
             try:
