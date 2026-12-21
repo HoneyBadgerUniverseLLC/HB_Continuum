@@ -141,3 +141,19 @@ jobs:
         run: npm ci
       - name: Build and type-check frontend
         run: npm run build
+
+  glib-backport:
+    name: glib 0.18 compatibility backport (optimized Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native GLib dependencies
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev pkg-config
+      - name: Verify application resolves the patched local dependency
+        run: |
+          set -euo pipefail
+          cargo tree --locked --manifest-path src-tauri/Cargo.toml --target x86_64-unknown-linux-gnu -i glib | tee glib-tree.log
+          grep -F '/vendor/glib-0.18.5)' glib-tree.log
+      - name: Run optimized iterator regression
+        run: cargo run --locked --release --manifest-path tests/qa_glib/Cargo.toml
