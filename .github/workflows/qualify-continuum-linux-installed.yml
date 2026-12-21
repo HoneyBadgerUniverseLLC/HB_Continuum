@@ -1,0 +1,140 @@
+name: Qualify exact Continuum Linux desktop packages (QA only)
+on:
+  push:
+    branches: [qualification/continuum260-linux-installed-gui-20261221]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  desktop-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: amd64
+            artifact: 17421488095
+            zip_sha: b99a39cdcb06732eb833663224f69eb81e2a28bbde3e5cba36cb6d54d49a527f
+            app_sha: 740a090752aa21362bda3a528a13ac9a964333ecaf598dc1afbcc37dd72a8206
+            deb_sha: fae627bdce2abbd1e071305cf8990d8b1e2d0fd973e86f13ecb32329acb4a423
+          - os: ubuntu-22.04-arm
+            arch: arm64
+            artifact: 17420274997
+            zip_sha: 434311c82503788c3d64591db31237ba361b5fcdb765dcac599c59c1a2560718
+            app_sha: 8f741a0134924f4591f1ff0dd8f5271ec2163ed20c39c9a9ff49ec5062a44a38
+            deb_sha: 3ab2a94aecf6f0f56e437f13b78a8502b3aa5a86cdcf00ed44175fcebc07f74b
+    name: Native installed desktop (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify exact source and immutable artifact archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          ZIP_SHA: ${{ matrix.zip_sha }}
+          APP_SHA: ${{ matrix.app_sha }}
+          DEB_SHA: ${{ matrix.deb_sha }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = HoneyBadgerUniverseLLC/HB_Continuum
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          git merge-base --is-ancestor d2b327d28d7d460f94dff3cbcfb321d4d6e6968e HEAD
+          test "$(git diff --name-only d2b327d28d7d460f94dff3cbcfb321d4d6e6968e HEAD | sort)" = "$(printf '%s\n' .github/workflows/qualify-continuum-linux-installed.yml scripts/qa-continuum-installed-linux.py)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" > "$RUNNER_TEMP/artifact-meta.json"
+          jq -e --arg sha "$ZIP_SHA" '.workflow_run.id==50762423026 and .workflow_run.head_sha=="d2b327d28d7d460f94dff3cbcfb321d4d6e6968e" and .digest==("sha256:"+$sha) and .expired==false' "$RUNNER_TEMP/artifact-meta.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/desktop.zip"
+          printf '%s  %s\n' "$ZIP_SHA" "$RUNNER_TEMP/desktop.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import os, pathlib, zipfile
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          with zipfile.ZipFile(root / "desktop.zip") as z:
+              assert z.testzip() is None
+              files = [i for i in z.infolist() if not i.is_dir()]
+              assert len(files) == 2
+              (root / "packages").mkdir()
+              for item in files:
+                  name = pathlib.PurePosixPath(item.filename).name
+                  assert name.endswith((".AppImage", ".deb"))
+                  target = root / "packages" / name
+                  with z.open(item) as src, target.open("xb") as dst:
+                      import shutil
+                      shutil.copyfileobj(src, dst)
+          PY
+          APP=$(find "$RUNNER_TEMP/packages" -maxdepth 1 -name '*.AppImage')
+          DEB=$(find "$RUNNER_TEMP/packages" -maxdepth 1 -name '*.deb')
+          printf '%s  %s\n' "$APP_SHA" "$APP" | sha256sum -c -
+          printf '%s  %s\n' "$DEB_SHA" "$DEB" | sha256sum -c -
+          test "$(dpkg-deb -f "$DEB" Architecture)" = "$ARCH"
+          test "$(dpkg-deb -f "$DEB" Version)" = 2.6.0
+          echo "Exact staged desktop archives verified"
+      - name: Install ordinary Linux runtime and accessibility tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+            xvfb xdotool openbox dbus-x11 at-spi2-core python3-pyatspi imagemagick \
+            poppler-utils tesseract-ocr
+      - name: Run real extracted AppImage and installed Debian GUI lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          umask 077
+          E="$RUNNER_TEMP/continuum-evidence"
+          mkdir -p "$E"
+          cp "$RUNNER_TEMP/artifact-meta.json" "$E/"
+          FIXTURE="$GITHUB_WORKSPACE/tests/fixtures/security_review/fictional-2023-03-14.eml"
+          SCRIPT="$GITHUB_WORKSPACE/scripts/qa-continuum-installed-linux.py"
+          export NO_AT_BRIDGE=0 GTK_A11Y=always
+          APP=$(find "$RUNNER_TEMP/packages" -maxdepth 1 -name '*.AppImage')
+          DEB=$(find "$RUNNER_TEMP/packages" -maxdepth 1 -name '*.deb')
+          chmod +x "$APP"
+          cd "$RUNNER_TEMP"
+          "$APP" --appimage-extract > "$E/extract.log"
+          run_gui() {
+            # Arguments are deliberately expanded by the child bash.
+            # shellcheck disable=SC2016
+            xvfb-run -a -s '-screen 0 1600x1100x24' dbus-run-session -- \
+              bash -c 'openbox >"$3/openbox.log" 2>&1 & exec /usr/bin/python3 "$4" "$1" "$2" "$3"' \
+              _ "$1" "$FIXTURE" "$2" "$SCRIPT"
+          }
+          mkdir "$E/appimage" "$E/deb"
+          set +e
+          run_gui "$RUNNER_TEMP/squashfs-root/AppRun" "$E/appimage" 2>&1 | tee "$E/appimage/qualification.log"
+          app_exit=${PIPESTATUS[0]}
+          set -e
+          echo "$app_exit" > "$E/appimage/exit"
+          sudo apt-get install -y "$DEB"
+          package=$(dpkg-deb -f "$DEB" Package)
+          test "$(dpkg-query -W -f='${Status}' "$package")" = 'install ok installed'
+          launcher=$(dpkg-query -L "$package" | grep '/applications/.*\.desktop$')
+          test -f "$launcher"
+          command=$(python3 - "$launcher" <<'PY'
+          import configparser, shlex, shutil, sys
+          c = configparser.ConfigParser(interpolation=None)
+          c.read(sys.argv[1])
+          args = shlex.split(c["Desktop Entry"]["Exec"])
+          assert args and all(a in ("%f","%F","%u","%U") for a in args[1:])
+          resolved = shutil.which(args[0])
+          assert resolved
+          print(resolved)
+          PY
+          )
+          dpkg-query -L "$package" | grep -Fx "$command"
+          set +e
+          run_gui "$command" "$E/deb" 2>&1 | tee "$E/deb/qualification.log"
+          deb_exit=${PIPESTATUS[0]}
+          set -e
+          echo "$deb_exit" > "$E/deb/exit"
+          test "$app_exit" = 0
+          test "$deb_exit" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: continuum-installed-qualification-${{ matrix.arch }}
+          path: ${{ runner.temp }}/continuum-evidence
+          if-no-files-found: warn
