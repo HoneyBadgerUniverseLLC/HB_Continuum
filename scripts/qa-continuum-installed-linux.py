@@ -241,6 +241,47 @@ def close(label):
     process = None
     frame = None
 
+
+def verify_footer():
+    expected = r"\b1 checked\s*·\s*0 failed\b"
+    strict_ocr = r"1 checked\s*[·.\-–]\s*0 failed"
+    def observed():
+        if re.search(expected, tree_text(), re.I):
+            return True
+        frame = current_frame()
+        wid = visible_window()
+        if frame is None or not wid:
+            return False
+        active = subprocess.check_output(["xdotool", "getactivewindow"], text=True, timeout=5).strip()
+        if active != wid:
+            return False
+        fx,fy,fw,fh = frame.queryComponent().getExtents(a11y.DESKTOP_COORDS)
+        footers=[]
+        for n in current_nodes():
+            if role(n)!="article" or not shown(n):
+                continue
+            x,y,w,h=n.queryComponent().getExtents(a11y.DESKTOP_COORDS)
+            if w>=300 and 20<=h<=40 and abs((y+h)-(fy+fh))<=8 and abs((x+w)-(fx+fw))<=8:
+                footers.append((x,y,w,h))
+        if len(footers)!=1:
+            return False
+        x,y,w,h=footers[0]
+        raw=evidence/"integrity-live.png"
+        crop=evidence/"integrity-footer.png"
+        subprocess.run(["import","-window","root",str(raw)],check=True,timeout=8)
+        geometry=f"250x{h-6}+{x+w-252}+{y+4}"
+        subprocess.run(["convert",str(raw),"-crop",geometry,"+repage","-resize","500%","-colorspace","Gray","-contrast-stretch","1%x1%",str(crop)],check=True,timeout=8)
+        output=subprocess.check_output(["tesseract",str(crop),"stdout","--psm","7"],text=True,stderr=subprocess.DEVNULL,timeout=8).strip()
+        if not re.fullmatch(strict_ocr,output,re.I):
+            return False
+        stamp=str(time.monotonic_ns())
+        raw.rename(evidence/("integrity-"+stamp+".png"))
+        crop.rename(evidence/("integrity-"+stamp+"-footer.png"))
+        print("GUI visible integrity footer OCR:",output,flush=True)
+        return True
+    wait_for("actual visible 1 checked and 0 failed (accessibility or footer OCR)",observed)
+    print("GUI visible result: exactly 1 checked, 0 failed",flush=True)
+
 def search_and_verify():
     button("Search")
     input_text("Search archived email and Facebook records", "invoice")
@@ -248,7 +289,7 @@ def search_and_verify():
     expect(r"\b1 results?\b")
     expect(r"Totally fictional invoice QS-1042")
     button("Verify integrity")
-    expect(r"\b1 checked\s*·\s*0 failed\b")
+    verify_footer()
     verify_engine()
 
 try:
