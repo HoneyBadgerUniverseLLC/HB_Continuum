@@ -605,6 +605,11 @@ encryption.unlock(root, password)
         self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
         with self.assertRaises(encryption.EncryptionError):
             encryption.unlock(self.root, self.new)
+        staged = list(self.root.glob('.hb-rotation-stage-*'))
+        self.assertTrue(staged)
+        for path in staged[0].iterdir():
+            if path.suffix == '.sqlite3':
+                self.assertTrue(db.is_encrypted_file(path))
         encryption.unlock(self.root, self.old)
         archive = Archive(self.root)
         try:
@@ -612,11 +617,7 @@ encryption.unlock(root, password)
         finally:
             archive.db.close()
         encryption.lock(self.root)
-        staged = list(self.root.glob('.hb-rotation-stage-*'))
-        self.assertTrue(staged)
-        for path in staged[0].iterdir():
-            if path.suffix == '.sqlite3':
-                self.assertTrue(db.is_encrypted_file(path))
+        self.assertFalse(list(self.root.glob('.hb-rotation-stage-*')))
         # An abandoned stage copy must not block a later rotation.
         encryption.change_password(self.root, self.old, self.new)
         encryption.lock(self.root)
@@ -640,10 +641,13 @@ encryption.unlock(root, password)
         self._populate()
         self._kill_rotation('cleanup_done', expect_pending=False)
         self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+        self.assertTrue(list(self.root.glob('.hb-rotation-clean-*')))
         with self.assertRaises(encryption.EncryptionError):
             encryption.unlock(self.root, self.old)
+        self.assertTrue(list(self.root.glob('.hb-rotation-clean-*')))
         encryption.unlock(self.root, self.new)
         encryption.lock(self.root)
+        self.assertFalse(list(self.root.glob('.hb-rotation-clean-*')))
 
     def test_repeated_hard_exit_during_recovery_replay_converges(self):
         digest = self._populate()
@@ -668,3 +672,40 @@ encryption.unlock(root, password)
         self.assertEqual(list(self.root.glob('.hb-rotation-restore-*')), [])
         with self.assertRaises(encryption.EncryptionError):
             encryption.unlock(self.root, self.new)
+
+    def test_orphan_cleanup_refuses_unexpected_files_and_symlinks(self):
+        self._create()
+        orphan = self.root / '.hb-rotation-stage-abcdefgh'
+        orphan.mkdir()
+        sentinel = orphan / 'unrelated.txt'
+        sentinel.write_text('keep this synthetic sentinel')
+        unrelated = self.root / '.hb-rotation-stage-not-a-generated-name'
+        unrelated.mkdir()
+        with self.assertWarnsRegex(RuntimeWarning, 'Preserved rotation orphan'):
+            encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+        self.assertEqual(sentinel.read_text(), 'keep this synthetic sentinel')
+        self.assertTrue(unrelated.is_dir())
+        sentinel.unlink()
+        if os.name != 'nt':
+            target = self.root.parent / 'target.txt'
+            target.write_text('outside synthetic sentinel')
+            (orphan / 'manifest.json').symlink_to(target)
+            with self.assertWarnsRegex(RuntimeWarning, 'Preserved rotation orphan'):
+                encryption.unlock(self.root, self.old)
+            encryption.lock(self.root)
+            self.assertEqual(target.read_text(), 'outside synthetic sentinel')
+            self.assertTrue((orphan / 'manifest.json').is_symlink())
+
+    def test_orphan_cleanup_respects_active_archive_write_lock(self):
+        from hb_engine.sync_lock import sync_lock
+        self._create()
+        orphan = self.root / '.hb-rotation-stage-abcdefgh'
+        orphan.mkdir()
+        with sync_lock(self.root):
+            with self.assertRaisesRegex(encryption.EncryptionError, 'Another archive operation'):
+                encryption.unlock(self.root, self.old)
+            self.assertTrue(orphan.is_dir())
+        encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+        self.assertFalse(orphan.exists())

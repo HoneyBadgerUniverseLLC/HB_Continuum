@@ -19,7 +19,10 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
+import warnings
 import tempfile
 import threading
 from pathlib import Path
@@ -416,6 +419,56 @@ def _clear_rotation_snapshot(root):
     _sync_directory(root)
 
 
+# tempfile's generated suffix is eight lowercase alphanumeric/underscore
+# characters. Never treat an arbitrary user directory as a recovery workspace.
+_ROTATION_ORPHAN = re.compile(r'\.hb-rotation-(stage|clean|restore)-[a-z0-9_]{8}\Z')
+
+
+def _rotation_orphans(root):
+    return [path for path in root.iterdir() if _ROTATION_ORPHAN.fullmatch(path.name)]
+
+
+def _cleanup_rotation_orphans(root):
+    """Only under sync_lock, after verifying the live archive and descriptor.
+
+    A pending snapshot is authoritative until recovery has completed. Refuse
+    symlinks, unexpected entries and unrecognized staging names rather than
+    recursively deleting anything selected by a wildcard.
+    """
+    pending = root / ROTATION_PENDING
+    if pending.exists() or pending.is_symlink():
+        return
+    allowed_stage = {'manifest.json'}
+    for name in DATABASES:
+        allowed_stage.update(name + suffix for suffix in ('', '-wal', '-shm', '-journal'))
+    for path in _rotation_orphans(root):
+        try:
+            kind = _ROTATION_ORPHAN.fullmatch(path.name).group(1)
+            mode = path.lstat().st_mode
+            if kind == 'restore':
+                if not stat.S_ISREG(mode):
+                    raise OSError('unexpected recovery temporary file type')
+                path.unlink()
+                continue
+            if not stat.S_ISDIR(mode):
+                raise OSError('unexpected recovery directory type')
+            allowed = allowed_stage if kind == 'stage' else {'manifest.json'}
+            entries = list(path.iterdir())
+            if any(child.name not in allowed or
+                   not stat.S_ISREG(child.lstat().st_mode) for child in entries):
+                raise OSError('unexpected recovery directory contents')
+            # Do not recurse or follow links. If interrupted, another unlock
+            # can retry the same strictly bounded list.
+            for child in entries:
+                child.unlink()
+            _sync_directory(path)
+            path.rmdir()
+        except OSError as exc:
+            warnings.warn(f'Preserved rotation orphan {path.name}: {exc}',
+                          RuntimeWarning, stacklevel=2)
+    _sync_directory(root)
+
+
 def _recover_rotation(root, descriptor, key):
     """Under sync_lock, recover the descriptor's currently authoritative key.
 
@@ -508,8 +561,25 @@ def unlock(root, password):
         # A version-1 archive predates managed objects. Add a content key on the
         # first successful unlock; the database key itself is unchanged.
         content = _upgrade_descriptor(root, descriptor, key)
+        descriptor = read_descriptor(root)
     else:
         content = None
+    # Authentication and database checks must precede orphan removal. Recheck
+    # under the same cooperative write lock used by password rotation.
+    if _rotation_orphans(root):
+        from .sync_lock import sync_lock, SyncBusy
+        try:
+            with sync_lock(root):
+                if (read_descriptor(root) != descriptor
+                        or (root / ROTATION_PENDING).exists()
+                        or (root / ROTATION_PENDING).is_symlink()
+                        or not (root / 'archive.sqlite3').is_file()
+                        or not all(_rotation_key_opens(root / name, key)
+                                   for name in DATABASES if (root / name).exists())):
+                    raise EncryptionError('archive changed before rotation cleanup; retry')
+                _cleanup_rotation_orphans(root)
+        except SyncBusy as exc:
+            raise EncryptionError(str(exc)) from None
     db.bind_session_key(root, key)
     if content is not None:
         bind_content_key(root, content)
@@ -598,6 +668,7 @@ def change_password(root, old_password, new_password):
             if read_descriptor(root) != descriptor or not all(
                     _rotation_key_opens(path, old_key) for path in paths):
                 raise EncryptionError('archive changed before password rotation')
+            _cleanup_rotation_orphans(root)
             _rotation_snapshot(root, paths, descriptor, new_descriptor, old_key)
             try:
                 for path in paths:
