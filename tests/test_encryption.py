@@ -392,6 +392,86 @@ class PasswordRotationTests(unittest.TestCase):
                 encryption.change_password(self.root, self.old, self.new)
         self.assertFalse(encryption.status(self.root)['unlocked'])
 
+    def _kill_rotation(self, boundary):
+        import subprocess
+        import sys
+        script = """
+import os, sys
+from hb_engine import encryption
+root, old, new, boundary = sys.argv[1:]
+if boundary == 'database':
+    original = encryption._rekey_database
+    def interrupt(*args):
+        original(*args)
+        os._exit(77)
+    encryption._rekey_database = interrupt
+elif boundary == 'descriptor':
+    original = encryption._rewrite_descriptor
+    def interrupt(*args):
+        original(*args)
+        os._exit(77)
+    encryption._rewrite_descriptor = interrupt
+encryption.change_password(root, old, new)
+"""
+        result = subprocess.run([sys.executable, '-c', script, str(self.root),
+                                 self.old, self.new, boundary], timeout=30,
+                                capture_output=True)
+        self.assertEqual(result.returncode, 77, result.stderr.decode(errors='replace'))
+        self.assertTrue((self.root / encryption.ROTATION_PENDING).is_dir())
+
+    def test_hard_exit_after_first_database_recovers_old_password(self):
+        self._create()
+        encryption.unlock(self.root, self.old)
+        archive = Archive(self.root)
+        digest = archive.ingest(b'From: a@example.invalid\r\nSubject: crash evidence\r\n\r\nrecoveryneedle')
+        archive.db.close()
+        encryption.lock(self.root)
+        self._kill_rotation('database')
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.new)
+        self.assertTrue((self.root / encryption.ROTATION_PENDING).is_dir())
+        encryption.unlock(self.root, self.old)
+        archive = Archive(self.root)
+        try:
+            self.assertIn(b'recoveryneedle', archive.raw_store.read(digest))
+        finally:
+            archive.db.close()
+        encryption.lock(self.root)
+        self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.new)
+
+    def test_hard_exit_after_descriptor_publication_keeps_new_password(self):
+        self._create()
+        self._kill_rotation('descriptor')
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.old)
+        encryption.unlock(self.root, self.new)
+        encryption.lock(self.root)
+        self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+
+    def test_snapshot_disk_full_leaves_old_archive_untouched(self):
+        import errno
+        self._create()
+        with mock.patch.object(backup, 'copydb', side_effect=OSError(errno.ENOSPC, 'synthetic full disk')):
+            with self.assertRaises(OSError):
+                encryption.change_password(self.root, self.old, self.new)
+        encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+        self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+
+    def test_corrupt_snapshot_refuses_recovery_and_preserves_checkpoint(self):
+        self._create()
+        self._kill_rotation('database')
+        pending = self.root / encryption.ROTATION_PENDING
+        snapshot = pending / 'archive.sqlite3'
+        with snapshot.open('ab') as handle:
+            handle.write(b'synthetic corruption')
+        with self.assertRaisesRegex(encryption.EncryptionError, 'invalid rotation recovery snapshot'):
+            encryption.unlock(self.root, self.old)
+        self.assertTrue(pending.is_dir())
+        self.assertFalse(encryption.status(self.root)['unlocked'])
+
     def test_wrong_old_password_changes_nothing(self):
         self._create()
         from hb_engine import encryption
