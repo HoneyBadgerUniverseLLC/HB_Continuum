@@ -75,6 +75,30 @@ class InspectTests(ArchiveBuilder):
         self.assertTrue(any('no message copies' in problem
                             for problem in report['problems']))
 
+    def test_inspect_equal_count_substituted_message_fails(self):
+        root = self.build('one', [('Alpha', 'a@e.invalid'), ('Beta', 'b@e.invalid')])
+        other = self.build('other', [('Gamma', 'c@e.invalid')])
+        next((root / 'raw').glob('*.eml')).unlink()
+        source = next((other / 'raw').glob('*.eml'))
+        (root / 'raw' / source.name).write_bytes(source.read_bytes())
+        report = consolidate.inspect_source(root)
+        self.assertEqual(report['raw_files'], report['messages'])
+        self.assertEqual(report['missing_raw'], 1)
+        self.assertEqual(report['unexpected_raw'], 1)
+        destination = self.base / 'merged'
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'sources are not ready'):
+            consolidate.execute([root], destination, approve=lambda plan: True)
+        self.assertFalse(destination.exists())
+
+    def test_inspect_missing_raw_directory_is_read_only(self):
+        root = self.build('one', [('Alpha', 'a@e.invalid')])
+        for path in (root / 'raw').iterdir():
+            path.unlink()
+        (root / 'raw').rmdir()
+        report = consolidate.inspect_source(root)
+        self.assertEqual(report['missing_raw'], 1)
+        self.assertFalse((root / 'raw').exists())
+
     def test_inspect_rejects_something_that_is_not_an_archive(self):
         empty = self.base / 'empty'
         empty.mkdir()
@@ -425,6 +449,24 @@ class ExecuteTests(ArchiveBuilder):
         consolidate.execute([first], destination, approve=self.approve)
         with self.assertRaisesRegex(consolidate.ConsolidationError, 'completed consolidation'):
             consolidate.execute([first], destination, approve=self.approve)
+
+    def test_cancel_after_messages_does_not_copy_later_stages_and_resumes(self):
+        import threading
+        source = self.build('a', [('Alpha', 'a@e.invalid')], documents=1)
+        destination = self.base / 'merged'
+        stop = threading.Event()
+        stages = []
+        def progress(stage, source, counts):
+            stages.append(stage)
+            stop.set()
+        result = consolidate.execute([source], destination, approve=self.approve,
+                                     progress=progress, cancel_event=stop)
+        self.assertEqual(result['status'], 'cancelled')
+        self.assertEqual(stages, ['messages'])
+        self.assertEqual(len(result['completed']), 1)
+        resumed = consolidate.execute([source], destination, approve=self.approve)
+        self.assertTrue(resumed['ok'], resumed['problems'])
+        self.assertEqual(resumed['coverage']['messages'], 1)
 
     def test_execute_records_that_the_destination_is_not_active(self):
         first = self.build('a', [('Alpha', 'a@e.invalid')])

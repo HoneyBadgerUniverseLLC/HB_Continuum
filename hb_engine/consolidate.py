@@ -162,26 +162,40 @@ def inspect_source(path, password=None):
             research, 'SELECT count(*) FROM journal_entries WHERE deleted_at IS NULL')
         report['entities'] = _count(archive, 'SELECT count(*) FROM entities')
         report['summaries'] = _count(research, 'SELECT count(*) FROM summaries')
+        expected = {row[0] for row in archive.execute('SELECT hash FROM messages')}
+        observed = set()
         try:
-            store = RawStore(root, content_key=content)
-            for digest in store.digests():
-                report['raw_files'] += 1
-                try:
-                    report['raw_bytes'] += store.path(digest).stat().st_size
-                except OSError:
-                    pass
-                if not store.verify(digest):
-                    report['problems'].append(f'message copy failed verification: {digest}')
+            # RawStore's constructor creates the directory. Never invoke it
+            # against a missing source directory during read-only inspection.
+            raw_dir = root / 'raw'
+            if raw_dir.is_symlink():
+                raise RawStoreError('unsafe raw directory')
+            if raw_dir.is_dir():
+                store = RawStore(root, content_key=content)
+                for digest in store.digests():
+                    observed.add(digest)
+                    try:
+                        report['raw_bytes'] += store.path(digest).stat().st_size
+                    except OSError:
+                        pass
+                    if not store.verify(digest):
+                        report['problems'].append(f'message copy failed verification: {digest}')
         except (RawStoreError, OSError) as exc:
             report['problems'].append(f'raw store unreadable: {type(exc).__name__}')
-        if report['messages'] and not report['raw_files']:
+        report['raw_files'] = len(observed)
+        report['missing_raw'] = len(expected - observed)
+        report['unexpected_raw'] = len(observed - expected)
+        if expected and not observed:
             report['problems'].append('messages stored but no message copies found')
+        elif report['missing_raw']:
+            report['problems'].append(f"{report['missing_raw']} message copies missing")
+        if report['unexpected_raw']:
+            report['problems'].append(f"{report['unexpected_raw']} unexpected raw message copies")
         report['readable'] = True
     finally:
         for conn in connections.values():
             if conn is not None:
                 conn.close()
-    report['missing_raw'] = max(0, report['messages'] - report['raw_files'])
     return report
 
 
@@ -1005,8 +1019,11 @@ def validate(destination, plan=None, *, deep=True):
                         or _identity_digest(ids) != plan['messages'].get('identity')):
                     report['problems'].append('message identities differ from approved plan')
                 if deep:
-                    raw = RawStore(root)
-                    stored = set(raw.digests())
+                    raw_dir = root / 'raw'
+                    if raw_dir.is_symlink():
+                        raise RawStoreError('unsafe raw directory')
+                    raw = RawStore(root) if raw_dir.is_dir() else None
+                    stored = set(raw.digests()) if raw else set()
                     if ids != stored:
                         report['problems'].append(
                             f'raw message identity mismatch: {len(ids - stored)} missing, '
@@ -1124,7 +1141,17 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                 completed.add(f'{stage}:{key}')
                 _write_state(catalog.db, plan, state)
 
+            def cancelled():
+                if cancel_event is None or not cancel_event.is_set():
+                    return None
+                state['status'] = 'cancelled'
+                _write_state(catalog.db, plan, state)
+                return {'status': 'cancelled', 'destination': str(root),
+                        'completed': sorted(completed), 'plan': plan}
+
             for source, source_report, approved_source in zip(sources, readable, plan['sources']):
+                if (stopped := cancelled()) is not None:
+                    return stopped
                 if _source_revision(source) != approved_source['revision']:
                     raise ConsolidationError('source revision changed after approval; choose a new destination')
                 conns = _open_source(source, source_report,
@@ -1138,11 +1165,15 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                         mark('messages', key, counts)
                         if progress is not None:
                             progress('messages', key, counts)
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'catalog:{key}' not in completed:
                         counts = _copy_catalog(conns, catalog)
                         mark('catalog', key, counts)
                         if progress is not None:
                             progress('catalog', key, counts)
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'objects:{key}' not in completed:
                         counts = _copy_objects(conns, store)
                         if counts.pop('map', None):
@@ -1150,24 +1181,25 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                         mark('objects', key, counts)
                         if progress is not None:
                             progress('objects', key, counts)
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'entities:{key}' not in completed:
                         mark('entities', key, _copy_entities(conns, archive, state))
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'research:{key}' not in completed:
                         mark('research', key, _copy_research(conns, research, state))
                 finally:
                     _close_source(conns)
                 if _source_revision(source) != approved_source['revision']:
                     raise ConsolidationError('source revision changed during migration; choose a new destination')
-                if cancel_event is not None and cancel_event.is_set():
-                    state['status'] = 'cancelled'
-                    _write_state(catalog.db, plan, state)
-                    return {'status': 'cancelled', 'destination': str(root),
-                            'completed': sorted(completed), 'plan': plan}
+                if (stopped := cancelled()) is not None:
+                    return stopped
 
             if any(_source_revision(source) != approved['revision']
                    for source, approved in zip(sources, plan['sources'])):
                 raise ConsolidationError('source revision changed before final validation; choose a new destination')
-            if 'index' not in completed:
+            if 'index:destination' not in completed:
                 archive.reindex()
                 catalog.reindex()
                 mark('index', 'destination',
