@@ -113,31 +113,53 @@ def _extract_text(extension, raw):
     return text, [], 'builtin'
 
 
+PDF_TIMEOUT_SECONDS = 35
+PDF_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+
+
 def _extract_pdf(raw):
+    """Parse PDFs in an independently terminable worker, without disk plaintext."""
+    import subprocess
+    import sys
+    if importlib.util.find_spec('pypdf') is None:
+        raise ExtractionUnavailable('PDF text extraction requires the optional pypdf package')
+    if len(raw) > MAX_FILE_BYTES:
+        raise DocumentError('PDF exceeds the input limit')
+    if getattr(sys, 'frozen', False):
+        command = [sys.executable, '--internal-pdf-worker']
+    else:
+        command = [sys.executable, '-I', str(Path(__file__).with_name('pdf_worker.py'))]
     try:
-        import pypdf
-    except ImportError:
-        raise ExtractionUnavailable(
-            'PDF text extraction requires the optional pypdf package') from None
+        result = subprocess.run(command, input=raw, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, check=False,
+                                timeout=PDF_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise DocumentError(f'PDF extraction worker failed: {type(exc).__name__}') from None
+    if result.returncode != 0 or len(result.stdout) > PDF_MAX_RESPONSE_BYTES:
+        raise DocumentError('PDF extraction worker exceeded limits or exited unsuccessfully')
     try:
-        reader = pypdf.PdfReader(io.BytesIO(raw))
-    except Exception as exc:
-        raise DocumentError(f'PDF could not be opened: {type(exc).__name__}') from None
-    parts = []
-    pages = []
-    for number, page in enumerate(reader.pages, 1):
-        if number > MAX_PAGES:
-            break
-        try:
-            text = page.extract_text() or ''
-        except Exception as exc:
-            raise DocumentError(f'PDF page {number} could not be extracted: '
-                                f'{type(exc).__name__}') from None
-        if text.strip():
-            pages.append({'kind': 'page', 'page': number,
-                          'characters': len(text)})
-        parts.append(text)
-    return '\n\n'.join(parts), pages, 'pypdf'
+        payload = json.loads(result.stdout)
+        if not isinstance(payload, dict):
+            raise ValueError
+        if 'error' in payload:
+            raise DocumentError('PDF extraction failed or exceeded resource limits')
+        text, pages = payload['text'], payload['pages']
+        if not isinstance(text, str) or len(text) > MAX_TEXT_CHARS + 1:
+            raise ValueError
+        if not isinstance(pages, list) or len(pages) > MAX_PAGES:
+            raise ValueError
+        for page in pages:
+            if (not isinstance(page, dict) or page.get('kind') != 'page'
+                    or type(page.get('page')) is not int
+                    or not 1 <= page['page'] <= MAX_PAGES
+                    or type(page.get('characters')) is not int
+                    or not 0 <= page['characters'] <= MAX_TEXT_CHARS + 1):
+                raise ValueError
+    except DocumentError:
+        raise
+    except (ValueError, TypeError, KeyError):
+        raise DocumentError('PDF extraction worker returned an invalid response') from None
+    return text, pages, 'pypdf'
 
 
 def ocr_available():

@@ -92,6 +92,35 @@ class DocumentImportTests(unittest.TestCase):
         hits = search_unified(self.root, 'cobalt', sources=('document',))
         self.assertTrue(any('generated.pdf' in str(item) for item in hits))
 
+    def test_pdf_worker_timeout_and_invalid_output_fail_closed(self):
+        import subprocess
+        from unittest import mock
+        from hb_engine import documents
+        if documents.extractor_name('.pdf') is None:
+            self.skipTest('optional pypdf not installed')
+        with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('pdf', 1)):
+            with self.assertRaisesRegex(documents.DocumentError, 'TimeoutExpired'):
+                documents.extract_bytes('.pdf', b'synthetic input')
+        fake = subprocess.CompletedProcess([], 0, stdout=b'{"text":"test","pages":[{"page":0}]}')
+        with mock.patch('subprocess.run', return_value=fake):
+            with self.assertRaisesRegex(documents.DocumentError, 'invalid response'):
+                documents.extract_bytes('.pdf', b'synthetic input')
+
+    def test_pdf_worker_preserves_truncation_flag(self):
+        import subprocess
+        import json
+        from unittest import mock
+        from hb_engine import documents
+        if documents.extractor_name('.pdf') is None:
+            self.skipTest('optional pypdf not installed')
+        response = subprocess.CompletedProcess([], 0, stdout=json.dumps(
+            {'text': 'x' * 11, 'pages': []}).encode())
+        with mock.patch.object(documents, 'MAX_TEXT_CHARS', 10), mock.patch(
+                'subprocess.run', return_value=response):
+            result = documents.extract_bytes('.pdf', b'synthetic input')
+        self.assertTrue(result['truncated'])
+        self.assertEqual(len(result['text']), 10)
+
     def test_reimport_skips_unchanged_and_preserves_revisions(self):
         first = import_files([str(self.sources / 'notes.txt')], self.root)
         self.assertEqual(first['records_imported'], 1)
