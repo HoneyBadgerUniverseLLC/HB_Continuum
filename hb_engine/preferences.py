@@ -32,6 +32,7 @@ FIELDS={
     'storage_mode':('Files','Storage mode: Preserve copies originals into the archive',
                     'Preserve',('Reference','Preserve')),
     'auto_lock_minutes':('Security','Lock an encrypted archive after this many idle minutes (0 = never)',15,(0,240)),
+    'scheduled_unlock_enabled':('Security','Allow scheduled sync to unlock with remembered OS Keychain credential',False,None),
     'embeddings_enabled':('AI','Blend local embeddings with keyword search',False,None),
     'ai_embedding_model':('AI','Ollama embedding model','nomic-embed-text',None),
     'network_timeout':('Synchronization','IMAP timeout (seconds)',30,(10,300)),

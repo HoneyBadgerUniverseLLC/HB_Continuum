@@ -121,6 +121,59 @@ class SchedulingTests(unittest.TestCase):
         prompt.assert_not_called()
         self.assertFalse(db.session_unlocked(self.root))
 
+    def test_opted_in_locked_archive_uses_keychain_and_relocks(self):
+        if not db.encryption_available():
+            self.skipTest('optional sqlcipher3 binding is not installed')
+        from hb_engine import preferences
+        password = 'synthetic schedule password'
+        encryption.create(self.root, password)
+        encryption.lock(self.root)
+        write_json(self.root/'schedule.json', {'mail': self.p})
+        preferences.save(self.root, {'scheduled_unlock_enabled': True})
+        def sync(*args):
+            self.assertTrue(db.session_unlocked(self.root))
+            return 3
+        with mock.patch('hb_engine.keyring_unlock.stored_password', return_value=password) as saved, \
+             mock.patch.object(Archive, 'sync', side_effect=sync), \
+             mock.patch('getpass.getpass') as prompt:
+            result = tick(self.root, now=self.now, get_password=lambda p: 'synthetic mail credential')
+        saved.assert_called_once_with(self.root)
+        prompt.assert_not_called()
+        self.assertEqual(result['mail']['status'], 'ok')
+        self.assertEqual(result['mail']['imported'], 3)
+        self.assertFalse(db.session_unlocked(self.root))
+        self.assertNotIn(password, (self.root/'schedule-status.json').read_text())
+
+    def test_opted_in_wrong_keychain_password_defers_without_mail_access(self):
+        if not db.encryption_available():
+            self.skipTest('optional sqlcipher3 binding is not installed')
+        from hb_engine import preferences
+        encryption.create(self.root, 'synthetic schedule password')
+        encryption.lock(self.root)
+        write_json(self.root/'schedule.json', {'mail': self.p})
+        preferences.save(self.root, {'scheduled_unlock_enabled': True})
+        with mock.patch('hb_engine.keyring_unlock.stored_password', return_value='wrong synthetic password'), \
+             mock.patch.object(Archive, 'sync') as sync, \
+             mock.patch('getpass.getpass') as prompt:
+            result = tick(self.root, now=self.now, get_password=lambda p: self.fail('mail credential accessed'))
+        sync.assert_not_called()
+        prompt.assert_not_called()
+        self.assertEqual(result['mail']['status'], 'deferred: encrypted archive locked')
+        self.assertFalse(db.session_unlocked(self.root))
+
+    def test_opted_in_no_due_profiles_does_not_access_keychain(self):
+        if not db.encryption_available():
+            self.skipTest('optional sqlcipher3 binding is not installed')
+        from hb_engine import preferences
+        encryption.create(self.root, 'synthetic schedule password')
+        encryption.lock(self.root)
+        write_json(self.root/'schedule.json', {'mail': dict(self.p, enabled=False)})
+        preferences.save(self.root, {'scheduled_unlock_enabled': True})
+        with mock.patch('hb_engine.keyring_unlock.stored_password') as stored:
+            self.assertEqual(tick(self.root, now=self.now), {})
+        stored.assert_not_called()
+        self.assertFalse(db.session_unlocked(self.root))
+
     def test_tick_without_flock_runs_unescorted(self):
         write_json(self.root/'schedule.json',{'mail':self.p})
         with mock.patch.object(schedule,'HAS_FLOCK',False), \

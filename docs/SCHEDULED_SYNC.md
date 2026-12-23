@@ -131,6 +131,15 @@ credentials, original EML files, or database rows.
 
 ## Operation and limits
 
+- Encrypted archives defer locked scheduled runs by default. To enable unattended
+  unlocking, explicitly remember the archive password in the OS credential store
+  and enable `scheduled_unlock_enabled` in that archive's Security preferences.
+  The scheduler consults the store only when a profile is due, never prompts for
+  an archive password, and releases its process-scoped unlock after the job.
+  If the credential is absent, inaccessible or invalid, the run remains deferred.
+  This opt-in trades archive isolation for automatic synchronization while the
+  account's credential store is available; disable the preference or forget the
+  credential to revoke it.
 - IMAP only retrieves messages whose account, folder, UIDVALIDITY and UID
   are not already recorded. It lists all UIDs each run; it does not download
   their contents again. UIDVALIDITY changes may require a fresh scan.

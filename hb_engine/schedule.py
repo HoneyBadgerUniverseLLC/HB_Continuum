@@ -63,6 +63,25 @@ def due(p,state,now):
 
 def config(root): return read_json(root/'schedule.json',{})
 
+def _unlock_for_scheduled_sync(root):
+    """Opt-in only, using the remembered OS credential; never prompt a job."""
+    from . import encryption, keyring_unlock, preferences
+    try:
+        if not preferences.load(root)['scheduled_unlock_enabled']:
+            return False
+        password = keyring_unlock.stored_password(root)
+        if not password:
+            return False
+        encryption.unlock(root, password)
+        return db.session_unlocked(root)
+    except (encryption.EncryptionError, db.EncryptionUnavailable,
+            keyring_unlock.oskeyring.Unavailable, OSError, ValueError):
+        # No credential, unlock failure or invalid preferences: fail closed.
+        # A failed unlock must not leave a usable session behind.
+        if db.session_unlocked(root):
+            encryption.lock(root)
+        return False
+
 def tick(root,force=None,now=None,get_password=None):
     if get_password is None:
         get_password=lambda p: credential(p,root)
@@ -72,17 +91,23 @@ def tick(root,force=None,now=None,get_password=None):
         scheduler_lock.__enter__()
     except SyncBusy:
         return {'status':'scheduler already running'}
+    scheduled_session = False
     try:
         profiles=config(root)
         if force and force not in profiles: raise ValueError('Unknown profile')
         states=read_json(root/'schedule-status.json',{})
         if is_encrypted_archive(root) and not db.session_unlocked(root):
             stamp=now or utcnow()
-            for name,p in profiles.items():
-                if name==force or (force is None and due(profile(**p),states.get(name,{}),stamp)):
-                    states[name]={'status':'deferred: encrypted archive locked'}
-            write_json(root/'schedule-status.json',states)
-            return states
+            due_names = [name for name,p in profiles.items()
+                         if name==force or (force is None and due(profile(**p),states.get(name,{}),stamp))]
+            if not due_names:
+                return states
+            scheduled_session = _unlock_for_scheduled_sync(root)
+            if not scheduled_session:
+                for name in due_names:
+                    states.setdefault(name,{})['status']='deferred: encrypted archive locked'
+                write_json(root/'schedule-status.json',states)
+                return states
         try:
             ar=Archive(root)
         except SyncBusy:
@@ -120,7 +145,12 @@ def tick(root,force=None,now=None,get_password=None):
         finally: ar.db.close()
         return states
     finally:
-        scheduler_lock.__exit__(None, None, None)
+        try:
+            if scheduled_session:
+                from . import encryption
+                encryption.lock(root)
+        finally:
+            scheduler_lock.__exit__(None, None, None)
 
 def agent(root):
     from .schedulers import get_scheduler

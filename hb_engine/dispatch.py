@@ -1450,7 +1450,8 @@ def main(argv=None):
                           'content_key_available':verified['content_key_available'],
                           'keychain_updated':remembered},indent=2))
         return 0
-    # Scheduled jobs must defer locked archives without password or keyring access.
+    # Scheduled jobs handle explicit opt-in Keychain unlock inside the scheduler;
+    # never route them through the interactive password prompt.
     if a.cmd=='schedule' and next((arg for arg in a.args if arg != '--allow-insecure-credential-fallback'), None) in ('tick','run'):
         from . import schedule
         schedule.main(['--archive',str(root),*a.args])
