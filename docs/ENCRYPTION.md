@@ -251,8 +251,10 @@ guidance there.
   `sqlite3.Error`. Application code that catches standard-library SQLite
   exceptions must be adapted before encrypted archives become a general
   production path.
-- No live GUI acceptance run, crash-recovery campaign, multi-process concurrent
-  writer test or exhaustive performance benchmark is claimed.
+- Synthetic subprocess-interruption recovery has been tested at database rekey,
+  descriptor publication, snapshot preparation, cleanup and repeated recovery
+  boundaries. Real power-loss recovery, multi-process concurrent writers and
+  exhaustive performance qualification are not yet established.
 
 ## Packaging
 
@@ -284,15 +286,25 @@ python3 dispatch.py --archive ~/Archive change-password
 ```
 
 You are prompted for the current password and the new one twice. The command
-verifies the current password against every database, rekeys each database with
-SQLCipher's `PRAGMA rekey`, then rewrites the descriptor with a fresh salt and
-the archive content key rewrapped under the new password-derived key. If any
-database cannot be rekeyed, the ones already changed are rekeyed back and the
-descriptor is left alone, so a failure leaves the archive openable with the old
-password.
+verifies the current password against the existing databases, makes encrypted
+rollback snapshots before changing keys, rekeys each database using SQLCipher's
+`PRAGMA rekey`, then publishes the new descriptor with a fresh salt and the
+content key rewrapped under the new password-derived key. Close other archive
+sessions and keep a separate verified backup before rotating a password.
+
+If rotation is interrupted, the next unlock using the password associated with
+the currently published descriptor attempts recovery from the verified snapshot.
+Before publication, that is the old password; after publication, it is the new
+password. Do not delete or modify an unfinished recovery checkpoint, retry
+rotation repeatedly, or assume a reported failure guarantees recovery. If
+recovery cannot be verified, stop and preserve the archive and independent backup.
+After authenticated recovery, recognized abandoned temporary rotation workspaces
+are cleaned under the archive write lock; unexpected files are preserved.
 
 What a password change does **not** do: it does not re-encrypt preserved
 objects (they stay sealed under the unchanged content key), it cannot revoke a
 copy of the archive someone made with the old password, and it does not touch
-plaintext files outside the encryption boundary (`raw/`, exports, preferences).
+plaintext exports or external files outside the encryption boundary. Managed raw
+messages in a current encrypted archive remain sealed; changing the password does
+not revoke previous copies or securely erase all historic storage blocks.
 
