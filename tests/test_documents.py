@@ -63,6 +63,35 @@ class DocumentImportTests(unittest.TestCase):
             sources=('facebook',))
         self.assertTrue(any(item['source'] == 'document' for item in advanced['items']))
 
+    def test_real_pdf_import_and_search_with_patched_dependency(self):
+        # A generated benign PDF avoids distributing any external document.
+        import importlib.metadata
+        try:
+            import pypdf
+        except ImportError:
+            self.skipTest('optional pypdf not installed')
+        from pypdf.generic import (DecodedStreamObject,
+                                   DictionaryObject, NameObject)
+        self.assertEqual(importlib.metadata.version('pypdf'), '7.2.0')
+        writer = pypdf.PdfWriter()
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject({NameObject('/Type'): NameObject('/Font'),
+                                 NameObject('/Subtype'): NameObject('/Type1'),
+                                 NameObject('/BaseFont'): NameObject('/Helvetica')})
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): font})})
+        stream = DecodedStreamObject()
+        stream.set_data(b'BT /F1 12 Tf 72 720 Td (Continuum cobalt PDF fixture) Tj ET')
+        page[NameObject('/Contents')] = writer._add_object(stream)
+        source = self.sources / 'generated.pdf'
+        with source.open('wb') as handle:
+            writer.write(handle)
+        result = import_files([str(source)], self.root)
+        self.assertEqual(result['records_imported'], 1)
+        self.assertEqual(result['extraction_failures'], 0)
+        hits = search_unified(self.root, 'cobalt', sources=('document',))
+        self.assertTrue(any('generated.pdf' in str(item) for item in hits))
+
     def test_reimport_skips_unchanged_and_preserves_revisions(self):
         first = import_files([str(self.sources / 'notes.txt')], self.root)
         self.assertEqual(first['records_imported'], 1)
