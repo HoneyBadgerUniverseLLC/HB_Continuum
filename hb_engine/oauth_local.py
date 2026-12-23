@@ -4,8 +4,9 @@
 
 The user supplies their own desktop OAuth client ID. A short-lived server binds
 to 127.0.0.1 on an ephemeral port, the system browser performs the consent, and
-the authorization code is exchanged with PKCE (S256). No client secret is used,
-because a desktop application cannot keep one secret.
+the authorization code is exchanged with PKCE (S256). A Google Desktop client
+credential may be supplied for token exchange; it is not treated as proof of
+app identity because desktop clients cannot keep a secret confidential.
 
 Refresh tokens are stored only in the OS credential store. If no store is
 available the flow fails closed rather than writing a token to a file.
@@ -72,8 +73,8 @@ def provider_config(name: str) -> dict:
 
 
 def authorize_url(config: dict, client_id: str, redirect_uri: str, state: str,
-                  challenge: str) -> str:
-    query = urllib.parse.urlencode({
+                  challenge: str, login_hint=None) -> str:
+    fields = {
         'client_id': client_id,
         'response_type': 'code',
         'redirect_uri': redirect_uri,
@@ -83,7 +84,10 @@ def authorize_url(config: dict, client_id: str, redirect_uri: str, state: str,
         'code_challenge_method': 'S256',
         'access_type': 'offline',
         'prompt': 'consent',
-    })
+    }
+    if login_hint:
+        fields['login_hint'] = login_hint
+    query = urllib.parse.urlencode(fields)
     return f"{config['authorize']}?{query}"
 
 
@@ -104,48 +108,59 @@ def xoauth2_string(user: str, access_token: str) -> str:
 
 
 def _post_form(url: str, fields: dict, opener=None) -> dict:
-    opener = opener or urllib.request.urlopen
+    if opener is None:
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        from .mail_tls import context
+        opener = urllib.request.build_opener(NoRedirect(),
+            urllib.request.HTTPSHandler(context=context())).open
     data = urllib.parse.urlencode(fields).encode('ascii')
     request = urllib.request.Request(url, data=data, method='POST')
     try:
         with opener(request, timeout=30) as response:
-            return json.loads(response.read().decode('utf-8'))
+            raw = response.read(1048577)
+            if len(raw) > 1048576:
+                raise OAuthError('OAuth response too large.')
+            payload = json.loads(raw.decode('utf-8'))
+            if not isinstance(payload, dict):
+                raise OAuthError('Invalid OAuth response.')
+            return payload
     except Exception as exc:
-        reader = getattr(exc, 'read', None)
-        if callable(reader):
-            try:
-                payload = json.loads(reader().decode('utf-8'))
-            except (ValueError, OSError):
-                payload = None
-            if isinstance(payload, dict):
-                raise OAuthError(payload.get('error_description')
-                                 or payload.get('error')
-                                 or 'token exchange failed') from None
-        raise OAuthError(f'token exchange failed: {exc}') from None
+        # Provider response bodies and exception strings may contain sensitive data.
+        code = getattr(exc, 'code', None)
+        detail = f' (HTTP {code})' if isinstance(code, int) else ''
+        raise OAuthError('OAuth token exchange failed' + detail + '; sign in again or check provider policy.') from None
 
 
 def exchange_code(config: dict, client_id: str, code: str, verifier: str,
-                  redirect_uri: str, opener=None) -> dict:
-    tokens = _post_form(config['token'], {
+                  redirect_uri: str, opener=None, *, client_secret=None) -> dict:
+    fields = {
         'grant_type': 'authorization_code',
         'client_id': client_id,
         'code': code,
         'code_verifier': verifier,
         'redirect_uri': redirect_uri,
-    }, opener)
+    }
+    if client_secret:
+        fields['client_secret'] = client_secret
+    tokens = _post_form(config['token'], fields, opener)
     if 'access_token' not in tokens:
         raise OAuthError('token endpoint returned no access token')
     return tokens
 
 
 def refresh_access_token(config: dict, client_id: str, refresh_token: str,
-                         opener=None) -> dict:
-    tokens = _post_form(config['token'], {
+                         opener=None, *, client_secret=None) -> dict:
+    fields = {
         'grant_type': 'refresh_token',
         'client_id': client_id,
         'refresh_token': refresh_token,
         'scope': config['scope'],
-    }, opener)
+    }
+    if client_secret:
+        fields['client_secret'] = client_secret
+    tokens = _post_form(config['token'], fields, opener)
     if 'access_token' not in tokens:
         raise OAuthError('refresh returned no access token')
     return tokens
@@ -187,7 +202,7 @@ class _CallbackHandler(http.server.BaseHTTPRequestHandler):
         else:
             server.code = params.get('code', [''])[0]
             if not server.code:
-                server.error = params.get('error', ['unknown error'])[0]
+                server.error = 'Authorization denied or cancelled by provider.'
             body = (b'Authorization complete. You can close this window.'
                     if server.code else b'Authorization failed. You can close this window.')
             self.send_response(200)
@@ -228,16 +243,24 @@ class LoopbackServer:
         self.httpd.server_close()
         return False
 
-    def wait(self, timeout: float = TIMEOUT_SECONDS) -> str:
-        if not self.event.wait(timeout):
-            raise OAuthError('timed out waiting for the browser callback')
+    def wait(self, timeout: float = TIMEOUT_SECONDS, cancel=None) -> str:
+        import time
+        deadline = time.monotonic() + timeout
+        while not self.event.is_set():
+            if cancel is not None and cancel.is_set():
+                raise OAuthError('Authorization cancelled.')
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise OAuthError('timed out waiting for the browser callback')
+            self.event.wait(min(left, 0.2))
         if self.httpd.error:
             raise OAuthError(self.httpd.error)
         return self.httpd.code
 
 
 def login(provider: str, client_id: str, *, open_browser=True,
-          timeout: float = TIMEOUT_SECONDS, opener=None) -> dict:
+          timeout: float = TIMEOUT_SECONDS, opener=None, client_secret=None,
+          login_hint=None, cancel=None) -> dict:
     """Run the full loopback flow and return the token response."""
     if not client_id.strip():
         raise OAuthError('a desktop OAuth client ID is required')
@@ -245,12 +268,14 @@ def login(provider: str, client_id: str, *, open_browser=True,
     verifier, challenge = pkce_pair()
     state = _b64url(secrets.token_bytes(16))
     with LoopbackServer(state, uri_host=config.get('redirect_host', '127.0.0.1')) as server:
-        url = authorize_url(config, client_id, server.redirect_uri, state, challenge)
-        if open_browser:
-            webbrowser.open(url)
-        code = server.wait(timeout)
+        url = authorize_url(config, client_id, server.redirect_uri, state, challenge, login_hint)
+        if open_browser and not webbrowser.open(url):
+            raise OAuthError('Could not open the system browser for sign-in.')
+        code = server.wait(timeout, cancel=cancel)
+        if cancel is not None and cancel.is_set():
+            raise OAuthError('Authorization cancelled.')
         tokens = exchange_code(config, client_id, code, verifier,
-                               server.redirect_uri, opener)
+                               server.redirect_uri, opener, client_secret=client_secret)
     tokens['provider'] = config['key']
     return tokens
 

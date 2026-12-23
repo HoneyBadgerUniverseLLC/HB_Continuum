@@ -1684,6 +1684,14 @@ def _schedule_profile_save(root, params):
                    bool(payload.get('enabled', False)))
     base = Path(root)
     profiles = config(base)
+    existing = profiles.get(item['name'], {})
+    if existing.get('auth_method') == 'google_oauth':
+        if existing.get('host') != item['host'] or existing.get('user') != item['user']:
+            raise IPCError('INVALID_PARAMS', 'Create a new profile to change an OAuth account identity.')
+        item['auth_method'] = 'google_oauth'
+        if item['enabled']:
+            from .schedule import require_oauth_pilot
+            require_oauth_pilot(base, item)
     profiles[item['name']] = item
     write_json(base / 'schedule.json', profiles)
     return {'profile': item}
@@ -1695,6 +1703,9 @@ def _schedule_profile_enabled(root, name, enabled):
     profiles = config(base)
     if label not in profiles:
         raise IPCError('NOT_FOUND', 'unknown schedule profile')
+    if enabled:
+        from .schedule import require_oauth_pilot
+        require_oauth_pilot(base, profiles[label])
     profiles[label]['enabled'] = bool(enabled)
     write_json(base / 'schedule.json', profiles)
     return {'name': label, 'enabled': bool(enabled)}
@@ -2084,6 +2095,24 @@ class IPCServer:
             finally:
                 summarizer.close()
 
+        return self._start_job(work)
+
+    def _start_schedule_oauth(self, params):
+        from .schedule import config, oauth_authorize
+        from .oauth_local import OAuthError
+        from .sync_lock import SyncBusy
+        name, path = params.get('name'), params.get('client_file')
+        if not isinstance(name, str) or name not in config(self.root):
+            raise IPCError('NOT_FOUND', 'unknown schedule profile')
+        if not isinstance(path, str) or not path or len(path) > 4096:
+            raise IPCError('INVALID_PARAMS', 'Select the local Desktop OAuth client JSON file.')
+
+        def work(job_id, cancel_event):
+            self._write(_event('progress', job_id=job_id, done=0, total=1, hash='', status='Waiting for browser authorization'))
+            try:
+                return oauth_authorize(self.root, name, path, cancel_event)
+            except (OAuthError, SyncBusy):
+                raise IPCError('OAUTH_ERROR', 'Authorization not completed. Verify the desktop client, provider consent and paused profile.') from None
         return self._start_job(work)
 
     def _start_schedule_run(self, params):
@@ -2772,6 +2801,8 @@ class IPCServer:
                     self.root, params.get('name'), params.get('enabled')))
             if method == 'schedule_run':
                 return _result(request_id, self._start_schedule_run(params))
+            if method == 'schedule_oauth':
+                return _result(request_id, self._start_schedule_oauth(params))
             if method == 'summarize':
                 return _result(request_id, self._start_summarize(params))
             if method == 'cancel':

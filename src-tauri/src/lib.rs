@@ -1047,6 +1047,11 @@ fn schedule_profile_enabled(state: State<AppState>, name: String, enabled: bool)
 }
 
 #[tauri::command]
+fn schedule_oauth(state: State<AppState>, name: String, client_file: String) -> Result<Value, String> {
+    call(&state, "schedule_oauth", json!({ "name": name, "client_file": client_file }))
+}
+
+#[tauri::command]
 fn schedule_run(state: State<AppState>, name: Option<String>) -> Result<Value, String> {
     call(&state, "schedule_run", json!({ "name": name }))
 }
@@ -1350,7 +1355,7 @@ pub fn run() {
             research_apply_rules, research_field_define, research_metadata_set,
             research_report_save, research_report_preview, research_report_export,
             export_evidence, schedule_status, schedule_profile_save,
-            schedule_profile_enabled, schedule_run,
+            schedule_profile_enabled, schedule_run, schedule_oauth,
             acknowledge_boundary_notice,
             encryption_status, encryption_unlock, encryption_lock,
             encryption_keychain_status, encryption_keychain_remember,

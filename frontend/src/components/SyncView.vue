@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useEngineJob } from "../composables/useEngineJob";
 
 const props = defineProps<{ onError: (message: string) => void; onChanged: () => void }>();
@@ -64,6 +65,37 @@ async function toggle(name: string, enabled: boolean) {
   }
 }
 
+function authGuidance(host: string): string {
+  switch (host.toLowerCase()) {
+    case "imap.gmail.com":
+      return "Google: prefer browser OAuth. Select your own Google Cloud Desktop OAuth client JSON. App passwords are an alternative only if account policy allows.";
+    case "imap.purelymail.com":
+      return "Purelymail: use the primary mailbox address and an IMAP-scoped app password when using two-factor authentication.";
+    case "imap.mail.me.com":
+      return "iCloud: use an Apple app-specific password; verify the primary iCloud Mail username.";
+    default:
+      return "Use your provider's IMAP credential. Configure it in the OS credential store with the local CLI; do not share it here.";
+  }
+}
+
+async function signInGoogle(name: string) {
+  notice.value = "";
+  try {
+    const path = await open({ multiple: false, filters: [{ name: "Google Desktop OAuth client", extensions: ["json"] }] });
+    if (typeof path !== "string") return;
+    const outcome = await start("schedule_oauth", { name, clientFile: path });
+    if (outcome.event === "job_error") {
+      props.onError(String(outcome.message || "Authorization failed"));
+      return;
+    }
+    notice.value = "Google authorization stored securely. Run now to verify the mailbox, then enable synchronization.";
+    await refresh();
+    props.onChanged();
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
 async function runNow(name: string) {
   notice.value = "";
   jobState.value = "";
@@ -96,6 +128,7 @@ refresh();
     <p class="meta">
       Read-only IMAP retrieval. Passwords are never stored in profiles or transferred through this interface;
       the engine resolves credentials from the operating system credential store when a sync runs.
+      Google browser authorization uses an OS-stored refresh token, never a saved mailbox password.
     </p>
     <p class="warn">
       Background scheduling uses launchd and Keychain on macOS, systemd and SecretService on Linux,
@@ -119,6 +152,9 @@ refresh();
           {{ profile.enabled ? "Disable" : "Enable" }}
         </button>
         <button @click="runNow(String(name))" :disabled="busy">Run now</button>
+        <button v-if="profile.host.toLowerCase() === 'imap.gmail.com'" @click="signInGoogle(String(name))" :disabled="busy || profile.enabled">Sign in with Google</button>
+        <p class="meta">{{ profile.auth_method === 'google_oauth' ? 'Google OAuth configured. ' : '' }}{{ authGuidance(profile.host) }}<span v-if="profile.host.toLowerCase() === 'imap.gmail.com' && profile.enabled"> Pause the profile to authorize again.</span></p>
+        <p v-if="status[name]?.auth_hint" class="warn">{{ status[name].auth_hint }}</p>
       </li>
     </ul>
 

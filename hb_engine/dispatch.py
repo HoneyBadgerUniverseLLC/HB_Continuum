@@ -946,7 +946,8 @@ class Archive:
         """List selectable mailboxes on the server. Read-only; makes no changes."""
         from .preferences import load
         prefs=load(self.root)
-        with imaplib.IMAP4_SSL(host, ssl_context=ssl.create_default_context(),
+        from .mail_tls import context
+        with imaplib.IMAP4_SSL(host, ssl_context=context(),
                                timeout=prefs['network_timeout']) as m:
             m.login(user,normalize_password(host,password))
             status,lines=m.list()
@@ -1065,14 +1066,28 @@ class Archive:
         password=normalize_password(host,password)
         from .preferences import load
         prefs=load(self.root)
-        with imaplib.IMAP4_SSL(host, ssl_context=ssl.create_default_context(), timeout=prefs['network_timeout']) as m:
-            if oauth_token is not None:
-                # An empty token must fail here rather than fall back to LOGIN.
-                from .oauth_local import xoauth2_bytes
-                payload=xoauth2_bytes(user,oauth_token)
-                m.authenticate('XOAUTH2',lambda _: payload)
-            else:
-                m.login(user,password)
+        from .mail_tls import context
+        with imaplib.IMAP4_SSL(host, ssl_context=context(), timeout=prefs['network_timeout']) as m:
+            try:
+                if oauth_token is not None:
+                    # An empty token fails closed; a challenge after the first response
+                    # receives an empty response as required by XOAUTH2.
+                    from .oauth_local import xoauth2_bytes
+                    payload=xoauth2_bytes(user,oauth_token)
+                    sent = False
+                    def response(_):
+                        nonlocal sent
+                        if sent:
+                            return b''
+                        sent = True
+                        return payload
+                    m.authenticate('XOAUTH2',response)
+                else:
+                    m.login(user,password)
+            except imaplib.IMAP4.abort:
+                raise
+            except imaplib.IMAP4.error:
+                raise MailAuthenticationError('IMAP authentication rejected') from None
             selected=m.select(quoted,readonly=True)
             if selected[0]!='OK': raise RuntimeError('Select failed')
             remote_count=None
@@ -1138,6 +1153,10 @@ MAX_IMAP_UID = 4294967295
 
 
 LIST_RE = None
+
+
+class MailAuthenticationError(imaplib.IMAP4.error):
+    """Authentication failed without retaining provider response text."""
 
 
 def normalize_password(host, password):

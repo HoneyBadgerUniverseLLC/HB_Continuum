@@ -172,3 +172,29 @@ This implementation is subject to provider limits and the existing
 64 MiB per-message limit. A locked Keychain, authentication failure,
 network outage or provider throttling can prevent a run. Review status
 regularly; a failed job does not erase previously archived data.
+
+## Google guided sign-in (local Desktop OAuth client)
+
+For Gmail and Google Workspace, create a Google Cloud **Desktop app** OAuth
+client in your own project, configure consent/test users and any organization
+policy, and download the installed-client JSON to a private local directory.
+Google IMAP uses the full mail OAuth scope; production distribution may require
+Google verification. Do not commit the client JSON or send tokens to support.
+
+Pause the saved Gmail profile. In Synchronization choose **Sign in with Google**
+and select the local client JSON, or run:
+
+```sh
+python3 dispatch.py --archive ~/HB_Mail_Archive schedule oauth-login gmail --client-file /private/path/client.json
+```
+
+Authorize the intended mailbox in the system browser. PKCE and a loopback
+callback protect the authorization code. The client secret and refresh token
+are stored together in the OS credential store, bound to archive/profile/user.
+The scheduler refreshes the token per due run and never silently falls back to
+password authentication. Authorization alone does not prove access; run a pilot
+while paused and enable only after it succeeds. A revoked token requires
+reauthorization. The regular CLI credential workflow remains appropriate for
+Purelymail and iCloud app-specific passwords; personal Google app passwords are
+an alternative only when provider policy permits them. No credential is saved
+in the profile or reported in status.

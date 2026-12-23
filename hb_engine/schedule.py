@@ -34,14 +34,19 @@ def write_json(path, data):
     finally:
         temp.unlink(missing_ok=True)
 
-def profile(name,host,user,folders,minutes=None,daily=None,enabled=True):
+def profile(name,host,user,folders,minutes=None,daily=None,enabled=True,auth_method=None):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,40}',name): raise ValueError('Invalid profile name')
     if not re.fullmatch(r'[A-Za-z0-9.-]+',host) or not user or any(c in user for c in '\r\n\x00'): raise ValueError('Invalid server or username')
     if not folders or any(not x or any(c in x for c in '\r\n\x00') for x in folders): raise ValueError('Invalid mailbox')
     if (minutes is None)==(daily is None): raise ValueError('Choose interval OR daily local time')
     if minutes is not None and (type(minutes) is not int or not 5<=minutes<=10080): raise ValueError('Interval must be 5–10080 minutes')
     if daily is not None and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',daily): raise ValueError('Daily time must be HH:MM')
-    return dict(name=name,host=host,user=user,folders=list(dict.fromkeys(folders)),minutes=minutes,daily=daily,enabled=bool(enabled))
+    result = dict(name=name,host=host,user=user,folders=list(dict.fromkeys(folders)),minutes=minutes,daily=daily,enabled=bool(enabled))
+    if auth_method is not None:
+        if auth_method != 'google_oauth' or host.lower() != 'imap.gmail.com':
+            raise ValueError('Invalid OAuth profile')
+        result['auth_method'] = auth_method
+    return result
 
 def service(p): return 'HB Dispatch IMAP '+p['host'].lower()
 
@@ -62,6 +67,36 @@ def due(p,state,now):
     return local.strftime('%H:%M')>=p['daily'] and (not last or datetime.fromisoformat(last).astimezone().date()!=local.date())
 
 def config(root): return read_json(root/'schedule.json',{})
+
+
+def oauth_authorize(root, name, client_file, cancel=None):
+    from . import mail_auth
+    from .oauth_local import OAuthError
+    profiles = config(root)
+    original = profiles.get(name)
+    if not original or original.get('enabled'):
+        raise OAuthError('Choose a saved, paused profile before authorizing.')
+    bundle = mail_auth.authorize(root, original, client_file, cancel)
+    if cancel is not None and cancel.is_set():
+        raise OAuthError('Authorization cancelled.')
+    with (file_lock(root/'schedule.lock') if HAS_FLOCK else nullcontext()):
+        profiles = config(root)
+        if profiles.get(name) != original:
+            raise OAuthError('Profile changed during sign-in. Please start again.')
+        mail_auth.store(root, original, bundle)
+        profiles[name] = dict(original, auth_method='google_oauth')
+        states = read_json(root/'schedule-status.json', {})
+        states[name] = {'status': 'authorization stored; pilot required', 'imported': 0}
+        write_json(root/'schedule-status.json', states)
+        write_json(root/'schedule.json', profiles)
+    return {'name': name, 'authorized': True, 'enabled': False}
+
+def require_oauth_pilot(root, profile):
+    if profile.get('auth_method') == 'google_oauth':
+        state = read_json(root/'schedule-status.json', {}).get(profile['name'], {})
+        if state.get('status') != 'ok':
+            raise ValueError('Run a successful OAuth mailbox pilot before enabling sync.')
+
 
 def _unlock_for_scheduled_sync(root):
     """Opt-in only, using the remembered OS credential; never prompt a job."""
@@ -132,15 +167,28 @@ def tick(root,force=None,now=None,get_password=None):
                 state.update(last_attempt=stamp.isoformat(),status='running',imported=0)
                 write_json(root/'schedule-status.json',states)
                 try:
-                    password=get_password(p)
-                    for folder in p['folders']:
-                        state['imported']+=ar.sync(p['host'],p['user'],password,folder)
+                    state.pop('auth_hint', None)
+                    if p.get('auth_method') == 'google_oauth':
+                        from .mail_auth import access_token
+                        token = access_token(root, p)
+                        for folder in p['folders']:
+                            state['imported'] += ar.sync(p['host'], p['user'], '', folder, oauth_token=token)
+                    else:
+                        password=get_password(p)
+                        for folder in p['folders']:
+                            state['imported']+=ar.sync(p['host'],p['user'],password,folder)
                     state.update(status='ok',last_success=(now or utcnow()).isoformat())
                 except SyncBusy:
                     states[name]=previous
                     states[name]['status']='deferred: archive busy'
                 except Exception as exc:
+                    from .oauth_local import OAuthError
+                    from .dispatch import MailAuthenticationError
                     state['status']='error: '+type(exc).__name__
+                    if isinstance(exc, MailAuthenticationError):
+                        state['auth_hint'] = 'IMAP login rejected; check username and provider app password or OAuth authorization.'
+                    elif isinstance(exc, OAuthError):
+                        state['auth_hint'] = 'OAuth token unavailable; check provider policy and reauthorize if needed.'
                 finally: write_json(root/'schedule-status.json',states)
         finally: ar.db.close()
         return states
@@ -183,6 +231,7 @@ def main(argv=None):
     q=sub.add_parser('credential');c=q.add_subparsers(dest='ccmd',required=True)
     for cmd in ('set','delete'):
         cq=c.add_parser(cmd);cq.add_argument('name')
+    q=sub.add_parser('oauth-login');q.add_argument('name');q.add_argument('--client-file',required=True)
     for cmd in ('tick','status','uninstall','gui'):sub.add_parser(cmd)
     a=p.parse_args(argv);root=Path(a.archive).expanduser().resolve()
     if a.cmd=='gui':
@@ -195,6 +244,8 @@ def main(argv=None):
         print('Credential item name:',service(item),'Account:',item['user'])
         print('Store the password with: credential set',a.name)
     elif a.cmd in ('pause','resume'):
+        if a.cmd == 'resume':
+            require_oauth_pilot(root, profiles[a.name])
         profiles[a.name]['enabled']=a.cmd=='resume';write_json(root/'schedule.json',profiles)
     elif a.cmd in ('run','tick'): print(json.dumps(tick(root,a.name if a.cmd=='run' else None),indent=2))
     elif a.cmd=='status': print(json.dumps({'scheduler':agent_status(root),'profiles':profiles,'status':read_json(root/'schedule-status.json',{})},indent=2))
@@ -206,6 +257,13 @@ def main(argv=None):
             else: a.interval,at='daily',profiles[a.account]['daily']
         if a.interval=='daily' and not at: at='12:00'
         print(install(root,a.account,a.interval,every,at))
+    elif a.cmd=='oauth-login':
+        from .oauth_local import OAuthError
+        try:
+            print(json.dumps(oauth_authorize(root,a.name,a.client_file)))
+        except (OAuthError, SyncBusy):
+            print('OAuth authorization could not complete; check client configuration, consent, and profile status.',file=sys.stderr)
+            return 1
     elif a.cmd=='uninstall': uninstall(root)
     elif a.cmd=='credential':
         from .schedulers import get_credential_store
