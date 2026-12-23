@@ -392,18 +392,60 @@ class PasswordRotationTests(unittest.TestCase):
                 encryption.change_password(self.root, self.old, self.new)
         self.assertFalse(encryption.status(self.root)['unlocked'])
 
-    def _kill_rotation(self, boundary):
+    def _populate(self):
+        """Create an archive with every database and synthetic preserved evidence."""
+        self._create()
+        encryption.unlock(self.root, self.old)
+        try:
+            archive = Archive(self.root)
+            try:
+                digest = archive.ingest(
+                    b'From: a@example.invalid\r\nSubject: boundary evidence\r\n\r\nboundaryneedle')
+            finally:
+                archive.db.close()
+            catalog = Catalog(self.root)
+            catalog.close()
+            research = Research(archive)
+            research.close()
+        finally:
+            encryption.lock(self.root)
+        present = [name for name in encryption.DATABASES
+                   if (self.root / name).is_file()]
+        self.assertEqual(present, list(encryption.DATABASES))
+        return digest
+
+    def _kill_rotation(self, boundary, expect_pending=True):
         import subprocess
         import sys
         script = """
-import os, sys
+import os, sys, types
+from hb_engine import backup as hb_backup
 from hb_engine import encryption
 root, old, new, boundary = sys.argv[1:]
-if boundary == 'database':
+
+def shim(module, **overrides):
+    namespace = types.SimpleNamespace(
+        **{name: getattr(module, name) for name in dir(module)
+           if not name.startswith('__')})
+    for name, value in overrides.items():
+        setattr(namespace, name, value)
+    return namespace
+
+if boundary == 'snapshot_copy':
+    original = hb_backup.copydb
+    def interrupt(*args, **kwargs):
+        original(*args, **kwargs)
+        os._exit(77)
+    hb_backup.copydb = interrupt
+elif boundary.startswith('database'):
     original = encryption._rekey_database
+    target = int(boundary.split(':')[1]) if ':' in boundary else 1
+    calls = [0]
     def interrupt(*args):
         original(*args)
-        os._exit(77)
+        calls[0] += 1
+        if calls[0] == target:
+            os._exit(77)
     encryption._rekey_database = interrupt
 elif boundary == 'descriptor':
     original = encryption._rewrite_descriptor
@@ -411,12 +453,54 @@ elif boundary == 'descriptor':
         original(*args)
         os._exit(77)
     encryption._rewrite_descriptor = interrupt
+elif boundary == 'cleanup_unlink':
+    real = encryption.os
+    def rename(src, dst):
+        if str(src).endswith(encryption.ROTATION_PENDING):
+            os._exit(77)
+        real.rename(src, dst)
+    encryption.os = shim(real, rename=rename)
+elif boundary == 'cleanup_done':
+    real_rmtree = encryption.shutil.rmtree
+    def rmtree(path, *args, **kwargs):
+        if '.hb-rotation-clean-' in str(path):
+            os._exit(77)
+        return real_rmtree(path, *args, **kwargs)
+    encryption.shutil = shim(encryption.shutil, rmtree=rmtree)
 encryption.change_password(root, old, new)
 """
         result = subprocess.run([sys.executable, '-c', script, str(self.root),
                                  self.old, self.new, boundary], timeout=30,
                                 capture_output=True)
         self.assertEqual(result.returncode, 77, result.stderr.decode(errors='replace'))
+        if expect_pending:
+            self.assertTrue((self.root / encryption.ROTATION_PENDING).is_dir())
+
+    def _kill_recovery(self, password, stop_after=1):
+        import subprocess
+        import sys
+        script = """
+import os, sys, types
+from hb_engine import encryption
+root, password, stop_after = sys.argv[1], sys.argv[2], int(sys.argv[3])
+real = encryption.os
+calls = [0]
+def replace(src, dst):
+    real.replace(src, dst)
+    calls[0] += 1
+    if calls[0] >= stop_after:
+        os._exit(78)
+shim = types.SimpleNamespace(
+    **{name: getattr(real, name) for name in dir(real)
+       if not name.startswith('__')})
+shim.replace = replace
+encryption.os = shim
+encryption.unlock(root, password)
+"""
+        result = subprocess.run([sys.executable, '-c', script, str(self.root),
+                                 password, str(stop_after)], timeout=30,
+                                capture_output=True)
+        self.assertEqual(result.returncode, 78, result.stderr.decode(errors='replace'))
         self.assertTrue((self.root / encryption.ROTATION_PENDING).is_dir())
 
     def test_hard_exit_after_first_database_recovers_old_password(self):
@@ -493,3 +577,94 @@ encryption.change_password(root, old, new)
         from hb_engine import encryption
         with self.assertRaises(encryption.EncryptionError):
             encryption.change_password(self.root, self.old, self.old)
+
+    def test_hard_exit_after_each_database_rekey_recovers_old_password(self):
+        base = self.root.parent
+        for index in range(1, len(encryption.DATABASES) + 1):
+            with self.subTest(rekeyed=index):
+                self.root = base / f'archive-rekey-{index}'
+                digest = self._populate()
+                self._kill_rotation(f'database:{index}')
+                self.assertTrue((self.root / encryption.ROTATION_PENDING).is_dir())
+                with self.assertRaises(encryption.EncryptionError):
+                    encryption.unlock(self.root, self.new)
+                encryption.unlock(self.root, self.old)
+                archive = Archive(self.root)
+                try:
+                    self.assertIn(b'boundaryneedle', archive.raw_store.read(digest))
+                finally:
+                    archive.db.close()
+                encryption.lock(self.root)
+                self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+                with self.assertRaises(encryption.EncryptionError):
+                    encryption.unlock(self.root, self.new)
+
+    def test_hard_exit_during_snapshot_preparation_keeps_old_password(self):
+        digest = self._populate()
+        self._kill_rotation('snapshot_copy', expect_pending=False)
+        self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.new)
+        encryption.unlock(self.root, self.old)
+        archive = Archive(self.root)
+        try:
+            self.assertIn(b'boundaryneedle', archive.raw_store.read(digest))
+        finally:
+            archive.db.close()
+        encryption.lock(self.root)
+        staged = list(self.root.glob('.hb-rotation-stage-*'))
+        self.assertTrue(staged)
+        for path in staged[0].iterdir():
+            if path.suffix == '.sqlite3':
+                self.assertTrue(db.is_encrypted_file(path))
+        # An abandoned stage copy must not block a later rotation.
+        encryption.change_password(self.root, self.old, self.new)
+        encryption.lock(self.root)
+        self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+        encryption.unlock(self.root, self.new)
+        encryption.lock(self.root)
+
+    def test_hard_exit_during_snapshot_cleanup_unlink_keeps_new_password(self):
+        self._populate()
+        self._kill_rotation('cleanup_unlink')
+        self.assertTrue((self.root / encryption.ROTATION_PENDING).is_dir())
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.old)
+        encryption.unlock(self.root, self.new)
+        encryption.lock(self.root)
+        self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.old)
+
+    def test_hard_exit_during_snapshot_cleanup_rename_keeps_new_password(self):
+        self._populate()
+        self._kill_rotation('cleanup_done', expect_pending=False)
+        self.assertFalse((self.root / encryption.ROTATION_PENDING).exists())
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.old)
+        encryption.unlock(self.root, self.new)
+        encryption.lock(self.root)
+
+    def test_repeated_hard_exit_during_recovery_replay_converges(self):
+        digest = self._populate()
+        self._kill_rotation('database:2')
+        pending = self.root / encryption.ROTATION_PENDING
+        self.assertTrue(pending.is_dir())
+        for _ in range(2):
+            self._kill_recovery(self.old)
+            self.assertTrue(pending.is_dir())
+        encryption.unlock(self.root, self.old)
+        self.assertFalse(pending.exists())
+        archive = Archive(self.root)
+        try:
+            self.assertIn(b'boundaryneedle', archive.raw_store.read(digest))
+        finally:
+            archive.db.close()
+        catalog = Catalog(self.root)
+        catalog.close()
+        research = Research(archive)
+        research.close()
+        encryption.lock(self.root)
+        self.assertEqual(list(self.root.glob('.hb-rotation-restore-*')), [])
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.new)
