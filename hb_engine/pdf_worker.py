@@ -59,7 +59,8 @@ def extract(raw):
         if text.strip():
             pages.append({'kind': 'page', 'page': number, 'characters': len(text)})
         parts.append(text)
-    return {'text': ''.join(parts), 'pages': pages}
+    return {'text': ''.join(parts), 'pages': pages,
+            'page_count': min(len(reader.pages), MAX_PAGES)}
 
 
 def main():

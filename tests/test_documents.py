@@ -222,3 +222,63 @@ class OcrTests(unittest.TestCase):
                                                 tools={'tesseract': 'tesseract'})
         self.assertEqual(extracted['extractor'], 'ocr')
         self.assertIn('recognised text', extracted['text'])
+
+
+    def test_ocr_pipe_bounds_output_and_time(self):
+        import sys
+        import time
+        from hb_engine.documents import _run_ocr_pipe, DocumentError
+        echo = [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())']
+        self.assertEqual(_run_ocr_pipe(echo, b'fixture', time.monotonic() + 5, 20), b'fixture')
+        with self.assertRaises(DocumentError):
+            _run_ocr_pipe(echo, b'x' * 100000, time.monotonic() + 5, 10)
+        with self.assertRaisesRegex(DocumentError, 'time limit'):
+            _run_ocr_pipe([sys.executable, '-c', 'import time; time.sleep(10)'],
+                          b'', time.monotonic() + 0.2, 20)
+
+    def test_ocr_pdf_streams_pages_under_one_deadline(self):
+        from hb_engine import documents
+        from unittest import mock
+        png = b'\x89PNG\r\n\x1a\n' + b'fixture'
+        with mock.patch.object(documents, '_run_ocr_pipe', side_effect=[
+                png, b'page one', png, b'page two']) as run:
+            text, pages = documents._ocr_pdf(b'fixture', {
+                'pdftoppm': 'pdftoppm', 'tesseract': 'tesseract'}, 2)
+        self.assertEqual(text, 'page one\n\npage two')
+        self.assertEqual([p['page'] for p in pages], [1, 2])
+        calls = [c.args for c in run.call_args_list]
+        self.assertEqual(calls[0][0][-1], '-')
+        self.assertEqual(calls[1][0][1:3], ['stdin', 'stdout'])
+        self.assertEqual(calls[0][1], b'fixture')
+        self.assertEqual(calls[1][1], png)
+        self.assertEqual(len({c[2] for c in calls}), 1)
+
+    def test_real_image_ocr_stdin_blank_fixture(self):
+        import shutil
+        from hb_engine import documents
+        tool = shutil.which('tesseract')
+        if not tool:
+            self.skipTest('local tesseract not installed')
+        image = b'P5\n100 100\n255\n' + bytes([255]) * 10000
+        self.assertFalse(documents._ocr_image(image, '.pgm', {'tesseract': tool}).strip())
+
+
+    def test_blank_pdf_worker_page_count_drives_ocr(self):
+        import io
+        from unittest import mock
+        from hb_engine import documents
+        try:
+            import pypdf
+        except ImportError:
+            self.skipTest('optional pypdf not installed')
+        writer = pypdf.PdfWriter()
+        for _ in range(2):
+            writer.add_blank_page(width=100, height=100)
+        stream = io.BytesIO()
+        writer.write(stream)
+        raw = stream.getvalue()
+        with mock.patch.object(documents, '_ocr_pdf', return_value=('OCR fixture', [])) as run:
+            result = documents.extract_bytes('.pdf', raw, ocr=True, tools={'fake': True})
+        run.assert_called_once_with(raw, {'fake': True}, 2)
+        self.assertEqual(result['extractor'], 'ocr')
+        self.assertEqual(result['text'], 'OCR fixture')

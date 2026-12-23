@@ -34,8 +34,14 @@ indexed text and were stored by an earlier build.
 
 When an optional package is absent, the preview says extraction is unavailable
 and import reports a failure. The file is not indexed as empty. Scanned PDFs
-without a text layer are reported as having no extractable text. OCR is not
-implemented.
+and supported images can use opt-in OCR with locally installed Tesseract;
+PDF OCR also requires Poppler's `pdftoppm`. OCR is disabled by default.
+The engine pipes input and rendered pages through memory rather than creating
+plaintext staging files. OCR has a 120-second per-document wall-time budget,
+bounded subprocess output, and a maximum rendered dimension of 2,000 pixels.
+External tools are not sandboxed: this is not a guarantee against their own
+memory allocation, filesystem behavior or vulnerabilities. Only use trusted
+local tool installations and treat OCR results as potentially inaccurate.
 
 ## Limits
 
