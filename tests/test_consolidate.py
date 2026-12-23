@@ -397,6 +397,28 @@ class ExecuteTests(ArchiveBuilder):
         with self.assertRaisesRegex(consolidate.ConsolidationError, 'plan changed'):
             consolidate.execute([first], destination, approve=self.approve)
 
+    def test_resume_same_message_count_modified_source_metadata_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        def interrupt(*args):
+            raise RuntimeError('synthetic interruption')
+        with self.assertRaises(RuntimeError):
+            consolidate.execute([first], destination, approve=self.approve, progress=interrupt)
+        # Change research metadata without changing message or object counts.
+        research_material(first)
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'plan changed'):
+            consolidate.execute([first], destination, approve=self.approve)
+
+    def test_source_change_during_approval_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        def modify_source(plan):
+            research_material(first)
+            return True
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'source revision changed'):
+            consolidate.execute([first], destination, approve=modify_source)
+        self.assertFalse(destination.exists())
+
     def test_resume_completed_destination_refused(self):
         first = self.build('a', [('Alpha', 'a@e.invalid')])
         destination = self.base / 'merged'

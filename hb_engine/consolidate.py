@@ -266,6 +266,35 @@ COLLISION_QUERIES = {
 }
 
 
+def _source_revision(path):
+    """Fingerprint database/descriptor bytes and nonempty WALs conservatively.
+
+    A surprising change (including a checkpoint) invalidates the migration
+    plan rather than silently reusing progress. Reads do not hash SHM locks.
+    """
+    root = Path(path).expanduser().resolve()
+    if (root / '.hb-rotation-pending').exists():
+        raise ConsolidationError(f'{root}: password rotation recovery required')
+    result = hashlib.sha256()
+    for name in (*DATABASES, '.hb-encryption.json',
+                 *(name + '-wal' for name in DATABASES)):
+        file = root / name
+        if file.is_symlink():
+            raise ConsolidationError(f'{root}: unsafe source database entry {name}')
+        result.update(name.encode('ascii') + b'\0')
+        if not file.exists() or (name.endswith('-wal') and file.stat().st_size == 0):
+            result.update(b'missing\n')
+            continue
+        if not file.is_file():
+            raise ConsolidationError(f'{root}: invalid source database entry {name}')
+        try:
+            with file.open('rb') as handle:
+                result.update(hashlib.file_digest(handle, 'sha256').digest())
+        except OSError as exc:
+            raise ConsolidationError(f'{root}: source changed or could not be read ({name})') from exc
+    return result.hexdigest()
+
+
 def _identity_digest(values):
     """A stable fingerprint of unique content IDs without recording the IDs."""
     result = hashlib.sha256()
@@ -278,7 +307,9 @@ def _identity_digest(values):
 def preview(sources, destination=None, passwords=None, free_bytes=None):
     """Plan a consolidation. Creates nothing and modifies nothing."""
     passwords = passwords or {}
-    listing = inspect(list(sources), passwords)
+    sources = list(sources)
+    revisions = [_source_revision(source) for source in sources]
+    listing = inspect(sources, passwords)
     reports = listing['sources']
     if not any(report['readable'] for report in reports):
         raise ConsolidationError(
@@ -328,6 +359,8 @@ def preview(sources, destination=None, passwords=None, free_bytes=None):
         if clashes:
             collisions[kind] = clashes
 
+    if revisions != [_source_revision(source) for source in sources]:
+        raise ConsolidationError('source revision changed during preview; retry')
     unique_object_bytes = sum(object_sizes.values())
     unique_raw_bytes = sum(report['raw_bytes'] for report in reports
                            if report['readable'])
@@ -336,8 +369,9 @@ def preview(sources, destination=None, passwords=None, free_bytes=None):
         'destination': str(Path(destination).expanduser()) if destination else None,
         'sources': [{'path': report['path'], 'readable': report['readable'],
                      'locked': report['locked'], 'encrypted': report['encrypted'],
-                     'messages': report['messages'], 'objects': report['objects']}
-                    for report in reports],
+                     'messages': report['messages'], 'objects': report['objects'],
+                     'revision': revision}
+                    for report, revision in zip(reports, revisions)],
         'messages': {'copied': listing['totals']['messages'],
                      'unique': unique_messages,
                      'duplicates': message_duplicates,
@@ -1046,6 +1080,10 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
     if approve(plan) is not True:
         raise ConsolidationError('consolidation was not approved; nothing was written')
 
+    if any(_source_revision(source) != approved['revision']
+           for source, approved in zip(sources, plan['sources'])):
+        raise ConsolidationError('source revision changed after approval; nothing was written')
+
     root, resuming = _prepare_destination(destination, encrypt=encrypt, password=password)
     encrypted = (root / '.hb-encryption.json').is_file()
     if encrypted and not encrypt and password is None:
@@ -1086,7 +1124,9 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                 completed.add(f'{stage}:{key}')
                 _write_state(catalog.db, plan, state)
 
-            for source, source_report in zip(sources, readable):
+            for source, source_report, approved_source in zip(sources, readable, plan['sources']):
+                if _source_revision(source) != approved_source['revision']:
+                    raise ConsolidationError('source revision changed after approval; choose a new destination')
                 conns = _open_source(source, source_report,
                                      passwords.get(str(source.expanduser())))
                 try:
@@ -1116,12 +1156,17 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                         mark('research', key, _copy_research(conns, research, state))
                 finally:
                     _close_source(conns)
+                if _source_revision(source) != approved_source['revision']:
+                    raise ConsolidationError('source revision changed during migration; choose a new destination')
                 if cancel_event is not None and cancel_event.is_set():
                     state['status'] = 'cancelled'
                     _write_state(catalog.db, plan, state)
                     return {'status': 'cancelled', 'destination': str(root),
                             'completed': sorted(completed), 'plan': plan}
 
+            if any(_source_revision(source) != approved['revision']
+                   for source, approved in zip(sources, plan['sources'])):
+                raise ConsolidationError('source revision changed before final validation; choose a new destination')
             if 'index' not in completed:
                 archive.reindex()
                 catalog.reindex()
