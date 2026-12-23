@@ -331,6 +331,67 @@ class PasswordRotationTests(unittest.TestCase):
         finally:
             encryption.lock(self.root)
 
+    def test_descriptor_write_failure_rolls_back_all_keys(self):
+        self._create()
+        from hb_engine import encryption
+        before = encryption.descriptor_path(self.root).read_bytes()
+        with mock.patch.object(encryption, '_rewrite_descriptor', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(encryption.EncryptionError, 'rollback verified'):
+                encryption.change_password(self.root, self.old, self.new)
+        self.assertEqual(encryption.descriptor_path(self.root).read_bytes(), before)
+        encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.new)
+
+    def test_descriptor_post_replace_error_keeps_matching_new_keys(self):
+        self._create()
+        from hb_engine import encryption
+        original = encryption._rewrite_descriptor
+        def replace_then_fail(root, descriptor):
+            original(root, descriptor)
+            raise OSError('directory sync failure')
+        with mock.patch.object(encryption, '_rewrite_descriptor', side_effect=replace_then_fail):
+            with self.assertRaisesRegex(encryption.EncryptionError, 'new password opens all databases'):
+                encryption.change_password(self.root, self.old, self.new)
+        encryption.unlock(self.root, self.new)
+        encryption.lock(self.root)
+        with self.assertRaises(encryption.EncryptionError):
+            encryption.unlock(self.root, self.old)
+
+    def test_rekey_call_raising_after_change_is_rolled_back(self):
+        self._create()
+        from hb_engine import encryption
+        original = encryption._rekey_database
+        calls = 0
+        def rekey_then_fail(path, old_key, new_key):
+            nonlocal calls
+            calls += 1
+            original(path, old_key, new_key)
+            if calls == 1:
+                raise OSError('after first rekey')
+        with mock.patch.object(encryption, '_rekey_database', side_effect=rekey_then_fail):
+            with self.assertRaisesRegex(encryption.EncryptionError, 'rollback verified'):
+                encryption.change_password(self.root, self.old, self.new)
+        encryption.unlock(self.root, self.old)
+        encryption.lock(self.root)
+
+    def test_rollback_failure_is_reported_without_false_success(self):
+        self._create()
+        from hb_engine import encryption
+        original = encryption._rekey_database
+        calls = 0
+        def fail_second_and_rollback(path, old_key, new_key):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                raise OSError('simulated rekey and rollback failure')
+            original(path, old_key, new_key)
+        with mock.patch.object(encryption, '_rekey_database', side_effect=fail_second_and_rollback):
+            with self.assertRaisesRegex(encryption.EncryptionError, 'rollback could not be verified'):
+                encryption.change_password(self.root, self.old, self.new)
+        self.assertFalse(encryption.status(self.root)['unlocked'])
+
     def test_wrong_old_password_changes_nothing(self):
         self._create()
         from hb_engine import encryption

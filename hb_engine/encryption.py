@@ -361,14 +361,28 @@ def _rekey_database(path, old_key, new_key):
         conn.close()
 
 
+def _rotation_key_opens(path, key):
+    """Independently verify a database after the rekey connection is closed."""
+    try:
+        conn = db.connect(path, key=key, readonly=True)
+        try:
+            conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
 def change_password(root, old_password, new_password):
     """Rotate the password: rekey every database and rewrap the content key.
 
     Preserved objects are **not** re-encrypted: they are sealed under the
     archive content key, which is merely rewrapped under the new password-
-    derived key. If a database cannot be rekeyed, the ones already changed are
-    rekeyed back to the old key and the descriptor is left untouched, so a
-    failure never strands an archive with half a password.
+    derived key. Verify all database keys before and after rekeying. Ordinary
+    errors before descriptor publication trigger a verified rollback; errors
+    after publication are reported according to the actual descriptor/key state.
+    Abrupt process or host interruption is not covered by this error handler.
     """
     root = Path(root).expanduser().resolve()
     if not is_encrypted_archive(root):
@@ -397,29 +411,68 @@ def change_password(root, old_password, new_password):
     new_descriptor = dict(descriptor)
     new_descriptor['salt'] = new_salt
     new_key = _derive_key(new_password, new_descriptor)
-    rekeyed = []
-    try:
-        for name in DATABASES:
-            path = root / name
-            if not path.is_file():
-                continue
-            _rekey_database(path, old_key, new_key)
-            rekeyed.append(path)
-    except BaseException:
-        for path in rekeyed:
-            try:
-                _rekey_database(path, new_key, old_key)
-            except Exception:
-                pass
-        raise EncryptionError(
-            'password change failed and was rolled back; the old password still '
-            'opens this archive') from None
+    paths = [root / name for name in DATABASES if (root / name).is_file()]
+    if not paths or not all(_rotation_key_opens(path, old_key) for path in paths):
+        raise EncryptionError('incorrect password or unreadable encrypted archive')
+    # Complete wrapping before touching the databases: it can itself fail.
     if content is not None:
         new_descriptor['version'] = 2
         new_descriptor['objects'] = OBJECT_CODEC
         new_descriptor['wrapped_content_key'] = objects_crypto.wrap_content_key(
             new_key, content)
-    _rewrite_descriptor(root, new_descriptor)
+    from .sync_lock import sync_lock, SyncBusy
+    try:
+        with sync_lock(root):
+            if read_descriptor(root) != descriptor or not all(
+                    _rotation_key_opens(path, old_key) for path in paths):
+                raise EncryptionError('archive changed before password rotation')
+            try:
+                for path in paths:
+                    _rekey_database(path, old_key, new_key)
+                    if not _rotation_key_opens(path, new_key):
+                        raise EncryptionError('new database key failed verification')
+                _rewrite_descriptor(root, new_descriptor)
+                if read_descriptor(root) != new_descriptor:
+                    raise EncryptionError('new encryption descriptor failed verification')
+            except BaseException:
+                # A write may fail after os.replace (for example directory fsync).
+                # Never roll database keys back under an already-new descriptor.
+                db.clear_session_key(root)
+                clear_content_key(root)
+                try:
+                    observed = read_descriptor(root)
+                except EncryptionError:
+                    observed = None
+                if observed == new_descriptor and all(
+                        _rotation_key_opens(path, new_key) for path in paths):
+                    raise EncryptionError(
+                        'password change was committed but final publication reported an error; '
+                        'the new password opens all databases, verify a backup before continuing') from None
+                if observed != descriptor:
+                    raise EncryptionError(
+                        'password change failed with an uncertain descriptor; '
+                        'do not retry or modify the archive; recovery is required') from None
+                # Inspect every path, including a rekey call that changed a key
+                # and then raised. No unverified rollback-success claims.
+                for path in paths:
+                    if _rotation_key_opens(path, old_key):
+                        continue
+                    if _rotation_key_opens(path, new_key):
+                        try:
+                            _rekey_database(path, new_key, old_key)
+                        except Exception:
+                            # Independently check the actual state below, even
+                            # when the rollback call raises after changing a key.
+                            pass
+                if all(_rotation_key_opens(path, old_key) for path in paths):
+                    raise EncryptionError(
+                        'password change failed; rollback verified, the old password '
+                        'opens all databases') from None
+                raise EncryptionError(
+                    'password change failed; rollback could not be verified. '
+                    'Do not retry or modify the archive; recovery is required') from None
+    except SyncBusy as exc:
+        raise EncryptionError(str(exc)) from None
     db.bind_session_key(root, new_key)
     if content is not None:
         bind_content_key(root, content)
