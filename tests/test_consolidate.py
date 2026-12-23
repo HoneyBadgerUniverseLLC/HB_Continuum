@@ -352,6 +352,58 @@ class ExecuteTests(ArchiveBuilder):
         self.assertTrue(report['resumed'])
         self.assertEqual(report['coverage']['messages'], 3)
 
+    def test_validate_missing_required_database_fails(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        (destination / 'research.sqlite3').unlink()
+        report = consolidate.validate(destination, self.approved)
+        self.assertFalse(report['ok'])
+        self.assertTrue(any('research.sqlite3' in msg for msg in report['problems']))
+        self.assertFalse((destination / 'research.sqlite3').exists())
+
+    def test_validate_corrupt_raw_message_fails(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        raw = next((destination / 'raw').glob('*.eml'))
+        raw.write_bytes(b'synthetic corruption')
+        report = consolidate.validate(destination, self.approved)
+        self.assertFalse(report['ok'])
+        self.assertTrue(any('failed verification' in msg for msg in report['problems']))
+
+    def test_validate_equal_count_wrong_identity_fails(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        other = self.build('b', [('Bravo', 'b@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        wrong_plan = consolidate.preview([other], destination)
+        report = consolidate.validate(destination, wrong_plan)
+        self.assertFalse(report['ok'])
+        self.assertIn('message identities differ from approved plan', report['problems'])
+
+    def test_resume_changed_source_content_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        def interrupt(*args):
+            raise RuntimeError('synthetic interruption')
+        with self.assertRaises(RuntimeError):
+            consolidate.execute([first], destination, approve=self.approve, progress=interrupt)
+        archive = Archive(first)
+        try:
+            archive.ingest(message('Bravo', 'b@e.invalid'))
+        finally:
+            archive.db.close()
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'plan changed'):
+            consolidate.execute([first], destination, approve=self.approve)
+
+    def test_resume_completed_destination_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'completed consolidation'):
+            consolidate.execute([first], destination, approve=self.approve)
+
     def test_execute_records_that_the_destination_is_not_active(self):
         first = self.build('a', [('Alpha', 'a@e.invalid')])
         report = consolidate.execute([first], self.base / 'merged', approve=self.approve)

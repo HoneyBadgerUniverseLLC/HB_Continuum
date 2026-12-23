@@ -266,6 +266,15 @@ COLLISION_QUERIES = {
 }
 
 
+def _identity_digest(values):
+    """A stable fingerprint of unique content IDs without recording the IDs."""
+    result = hashlib.sha256()
+    for value in sorted(set(values)):
+        result.update(str(value).encode('ascii'))
+        result.update(b'\n')
+    return result.hexdigest()
+
+
 def preview(sources, destination=None, passwords=None, free_bytes=None):
     """Plan a consolidation. Creates nothing and modifies nothing."""
     passwords = passwords or {}
@@ -331,11 +340,13 @@ def preview(sources, destination=None, passwords=None, free_bytes=None):
                     for report in reports],
         'messages': {'copied': listing['totals']['messages'],
                      'unique': unique_messages,
-                     'duplicates': message_duplicates},
+                     'duplicates': message_duplicates,
+                     'identity': _identity_digest(seen_messages)},
         'objects': {'copied': listing['totals']['objects'],
                     'unique': len(object_sizes),
                     'duplicates': object_duplicates,
-                    'unique_bytes': unique_object_bytes},
+                    'unique_bytes': unique_object_bytes,
+                    'identity': _identity_digest(object_sizes)},
         'raw_bytes': unique_raw_bytes,
         'estimated_bytes': required,
         'free_bytes': free_bytes,
@@ -921,46 +932,76 @@ def _close_destination(archive, catalog, research, store):
 
 
 def validate(destination, plan=None, *, deep=True):
-    """Check the destination archive end to end. Read-only."""
+    """Check all required destination databases and approved content IDs."""
     root = Path(destination).expanduser().resolve()
-    report = {'destination': str(root), 'ok': True, 'problems': [],
+    report = {'destination': str(root), 'ok': False, 'problems': [],
               'databases': {}, 'objects': {}, 'coverage': {}}
     connections = {}
     try:
         for name in DATABASES:
             path = root / name
-            if not path.is_file():
+            if not path.is_file() or path.is_symlink():
+                report['problems'].append(f'{name}: required database missing or unsafe')
                 continue
-            conn = db_module.connect(path, readonly=True)
-            connections[name] = conn
-            ok = conn.execute('PRAGMA integrity_check').fetchone()[0] if conn else None
-            foreign = list(conn.execute('PRAGMA foreign_key_check')) if conn else []
-            report['databases'][name] = {'integrity': ok, 'foreign_key_errors': len(foreign)}
-            if ok != 'ok':
-                report['problems'].append(f'{name}: integrity check reported {ok}')
-            if foreign:
-                report['problems'].append(f'{name}: {len(foreign)} foreign key errors')
+            try:
+                conn = _ro(path, db_module.session_key(root))
+                connections[name] = conn
+                integrity = [row[0] for row in conn.execute('PRAGMA integrity_check')]
+                foreign = list(conn.execute('PRAGMA foreign_key_check'))
+                report['databases'][name] = {
+                    'integrity': 'ok' if integrity == ['ok'] else '; '.join(integrity),
+                    'foreign_key_errors': len(foreign)}
+                if integrity != ['ok']:
+                    report['problems'].append(f'{name}: integrity check failed')
+                if foreign:
+                    report['problems'].append(f'{name}: {len(foreign)} foreign key errors')
+            except Exception as exc:
+                report['problems'].append(f'{name}: database check failed ({type(exc).__name__})')
         archive = connections.get('archive.sqlite3')
         catalog = connections.get('catalog.sqlite3')
         if archive is not None:
-            messages = archive.execute('SELECT count(*) FROM messages').fetchone()[0]
-            indexed = archive.execute('SELECT count(*) FROM search').fetchone()[0]
-            report['coverage']['messages'] = messages
-            report['coverage']['message_index'] = indexed
-            if messages != indexed:
-                report['problems'].append(
-                    f'{messages} messages but {indexed} search rows')
+            try:
+                ids = {row[0] for row in archive.execute('SELECT hash FROM messages')}
+                indexed = archive.execute('SELECT count(*) FROM search').fetchone()[0]
+                report['coverage']['messages'] = len(ids)
+                report['coverage']['message_index'] = indexed
+                if len(ids) != indexed:
+                    report['problems'].append(f'{len(ids)} messages but {indexed} search rows')
+                if plan is not None and (len(ids) != plan['messages']['unique']
+                        or _identity_digest(ids) != plan['messages'].get('identity')):
+                    report['problems'].append('message identities differ from approved plan')
+                if deep:
+                    raw = RawStore(root)
+                    stored = set(raw.digests())
+                    if ids != stored:
+                        report['problems'].append(
+                            f'raw message identity mismatch: {len(ids - stored)} missing, '
+                            f'{len(stored - ids)} unexpected')
+                    corrupt = sum(not raw.verify(digest) for digest in ids & stored)
+                    if corrupt:
+                        report['problems'].append(f'{corrupt} preserved message copies failed verification')
+            except Exception as exc:
+                report['problems'].append(f'message validation failed ({type(exc).__name__})')
         if catalog is not None:
-            records = catalog.execute('SELECT count(*) FROM records').fetchone()[0]
-            indexed = catalog.execute('SELECT count(*) FROM record_search').fetchone()[0]
-            report['coverage']['records'] = records
-            report['coverage']['record_index'] = indexed
-            if records != indexed:
-                report['problems'].append(f'{records} records but {indexed} index rows')
+            try:
+                records = catalog.execute('SELECT count(*) FROM records').fetchone()[0]
+                indexed = catalog.execute('SELECT count(*) FROM record_search').fetchone()[0]
+                ids = {row[0] for row in catalog.execute('SELECT content_hash FROM objects')}
+                report['coverage']['records'] = records
+                report['coverage']['record_index'] = indexed
+                report['coverage']['objects'] = len(ids)
+                if records != indexed:
+                    report['problems'].append(f'{records} records but {indexed} index rows')
+                if plan is not None and (len(ids) != plan['objects']['unique']
+                        or _identity_digest(ids) != plan['objects'].get('identity')):
+                    report['problems'].append('object identities differ from approved plan')
+            except Exception as exc:
+                report['problems'].append(f'catalog validation failed ({type(exc).__name__})')
     finally:
         for conn in connections.values():
             if conn is not None:
                 conn.close()
+    report['ok'] = not report['problems']
     return report
 
 
@@ -1027,6 +1068,12 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                 state = {'created_at': _now(), 'completed': [],
                          'maps': {}, 'counts': {}, 'encrypted': encrypted}
             if previous is not None:
+                if state.get('status') == 'complete':
+                    raise ConsolidationError('completed consolidation destination cannot be resumed')
+                for field in ('sources', 'messages', 'objects'):
+                    if previous.get(field) != plan.get(field):
+                        raise ConsolidationError(
+                            'approved source content or plan changed; choose a new destination')
                 plan = previous
             state['plan'] = {'sources': plan['sources'], 'messages': plan['messages'],
                              'objects': plan['objects']}
