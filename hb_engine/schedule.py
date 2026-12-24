@@ -128,20 +128,24 @@ def tick(root,force=None,now=None,get_password=None):
         return {'status':'scheduler already running'}
     scheduled_session = False
     try:
+        from . import sentinel
         profiles=config(root)
+        sentinel_due = force is None and sentinel.is_due(root, now or utcnow())
         if force and force not in profiles: raise ValueError('Unknown profile')
         states=read_json(root/'schedule-status.json',{})
         if is_encrypted_archive(root) and not db.session_unlocked(root):
             stamp=now or utcnow()
             due_names = [name for name,p in profiles.items()
                          if name==force or (force is None and due(profile(**p),states.get(name,{}),stamp))]
-            if not due_names:
+            if not due_names and not sentinel_due:
                 return states
             scheduled_session = _unlock_for_scheduled_sync(root)
             if not scheduled_session:
                 for name in due_names:
                     states.setdefault(name,{})['status']='deferred: encrypted archive locked'
                 write_json(root/'schedule-status.json',states)
+                if sentinel_due:
+                    sentinel.deferred(root, 'deferred: encrypted archive locked')
                 return states
         try:
             ar=Archive(root)
@@ -153,6 +157,8 @@ def tick(root,force=None,now=None,get_password=None):
                 if name==force or (force is None and due(profile(**p),states.get(name,{}),stamp)):
                     states[name]={'status':'deferred: archive busy'}
             write_json(root/'schedule-status.json',states)
+            if sentinel_due:
+                sentinel.deferred(root, 'deferred: archive busy')
             return states
         try:
             for name,p in profiles.items():
@@ -191,6 +197,8 @@ def tick(root,force=None,now=None,get_password=None):
                         state['auth_hint'] = 'OAuth token unavailable; check provider policy and reauthorize if needed.'
                 finally: write_json(root/'schedule-status.json',states)
         finally: ar.db.close()
+        if sentinel_due:
+            sentinel.scheduled_tick(root, now or utcnow())
         return states
     finally:
         try:

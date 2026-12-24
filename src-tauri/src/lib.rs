@@ -1020,6 +1020,26 @@ fn export_evidence(state: State<AppState>, hashes: Vec<String>, destination: Str
 }
 
 #[tauri::command]
+fn sentinel_status(state: State<AppState>) -> Result<Value, String> {
+    call(&state, "sentinel_status", json!({}))
+}
+
+#[tauri::command]
+fn sentinel_preview(state: State<AppState>, path: String) -> Result<Value, String> {
+    call(&state, "sentinel_preview", json!({ "path": path }))
+}
+
+#[tauri::command]
+fn sentinel_import(state: State<AppState>, path: String) -> Result<Value, String> {
+    call(&state, "sentinel_import", json!({ "path": path }))
+}
+
+#[tauri::command]
+fn sentinel_configure(state: State<AppState>, path: Option<String>, enabled: bool) -> Result<Value, String> {
+    call(&state, "sentinel_configure", json!({ "path": path, "enabled": enabled }))
+}
+
+#[tauri::command]
 fn schedule_status(state: State<AppState>) -> Result<Value, String> {
     call(&state, "schedule_status", json!({}))
 }
@@ -1356,6 +1376,7 @@ pub fn run() {
             research_report_save, research_report_preview, research_report_export,
             export_evidence, schedule_status, schedule_profile_save,
             schedule_profile_enabled, schedule_run, schedule_oauth,
+            sentinel_status, sentinel_preview, sentinel_import, sentinel_configure,
             acknowledge_boundary_notice,
             encryption_status, encryption_unlock, encryption_lock,
             encryption_keychain_status, encryption_keychain_remember,

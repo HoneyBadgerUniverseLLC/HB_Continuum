@@ -2573,6 +2573,22 @@ class IPCServer:
                 return _result(request_id, self._consolidate_preview(params))
             if method == 'consolidate_execute':
                 return _result(request_id, self._start_consolidate_execute(params))
+            if method == 'sentinel_status':
+                from . import sentinel
+                return _result(request_id, sentinel.schedule_status(self.root))
+            if method == 'sentinel_configure':
+                from . import sentinel
+                return _result(request_id, sentinel.configure(self.root, params.get('path'), params.get('enabled')))
+            if method in ('sentinel_preview', 'sentinel_import'):
+                from . import sentinel
+                path = params.get('path')
+                if not isinstance(path, str) or not path.strip():
+                    raise IPCError('INVALID_PARAMS', 'Choose a Sentinel export path')
+                if method == 'sentinel_preview':
+                    return _result(request_id, sentinel.inspect(path))
+                def work(job_id, cancel_event):
+                    return sentinel.ingest(path, self.root, cancel_event=cancel_event)
+                return _result(request_id, self._start_job(work))
             if method == 'intake_survey':
                 return _result(request_id, self._intake_survey(params))
             if method == 'intake_run':

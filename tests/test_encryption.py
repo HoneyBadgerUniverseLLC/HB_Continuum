@@ -137,7 +137,8 @@ class EncryptedArchiveTests(unittest.TestCase):
             conversation.close()
         self.assertTrue(encryption.lock(self.root)['unlocked'] is False)
 
-    def test_cli_creation_and_password_prompt_unlock(self):
+    @mock.patch('hb_engine.keyring_unlock.stored_password', return_value=None)
+    def test_cli_creation_and_password_prompt_unlock(self, _stored_password):
         from hb_engine import dispatch as dispatch_module
         output = io.StringIO()
         with mock.patch('getpass.getpass', side_effect=[PASSWORD, PASSWORD]), \
