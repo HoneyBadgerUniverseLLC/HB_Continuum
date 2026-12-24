@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hb_engine import db, encryption, sentinel, oskeyring
+from hb_engine import db, encryption, sentinel, oskeyring, objects_crypto
 from hb_engine.catalog import Catalog
 from hb_engine.objects import ObjectStore
 from hb_engine.intelligence import Intelligence, normalize_request
@@ -18,6 +18,11 @@ def package():
             'notes': [], 'report': 'Synthetic briefing', 'record_count': 1,
             'records': [{'kind': 'signal', 'contract': 1, 'id': 'sig:abc',
                          'record': record, 'sha256': sentinel._hash(sentinel._canonical(record))}]}
+
+
+requires_encrypted_archive = unittest.skipUnless(
+    db.encryption_available() and objects_crypto.available(),
+    "SQLCipher and cryptography bindings are required")
 
 
 class SentinelTests(unittest.TestCase):
@@ -62,6 +67,7 @@ class SentinelTests(unittest.TestCase):
             sentinel.ingest(self.path, self.root)
         self.assertFalse(self.root.exists())
 
+    @requires_encrypted_archive
     def test_encrypted_import_replay_revisions_and_search(self):
         encryption.create(self.root, 'Synthetic passphrase for test only')
         self.addCleanup(encryption.lock, self.root)
@@ -89,6 +95,7 @@ class SentinelTests(unittest.TestCase):
         finally:
             store.close()
 
+    @requires_encrypted_archive
     def test_cancel_before_import(self):
         import threading
         encryption.create(self.root, 'Synthetic passphrase for test only')
@@ -96,6 +103,7 @@ class SentinelTests(unittest.TestCase):
         cancelled = threading.Event(); cancelled.set()
         self.assertEqual(sentinel.ingest(self.path, self.root, cancel_event=cancelled)['status'], 'cancelled')
 
+    @requires_encrypted_archive
     def test_scheduler_opt_in_and_replay(self):
         from datetime import datetime, timedelta, timezone
         from hb_engine import schedule
@@ -114,6 +122,7 @@ class SentinelTests(unittest.TestCase):
         sentinel.configure(self.root, None, False)
         self.assertFalse(sentinel.is_due(self.root, now + timedelta(minutes=10)))
 
+    @requires_encrypted_archive
     def test_locked_schedule_defers_without_consent(self):
         from datetime import datetime, timedelta, timezone
         from hb_engine import schedule
@@ -125,6 +134,7 @@ class SentinelTests(unittest.TestCase):
         self.assertIn('locked', sentinel.schedule_status(self.root)['state']['status'])
         self.assertFalse(db.session_unlocked(self.root))
 
+    @requires_encrypted_archive
     def test_object_hash_substitution_refused_before_commit(self):
         from hb_engine.objects import UnsafeSource
         encryption.create(self.root, 'Synthetic passphrase for test only')
@@ -137,6 +147,7 @@ class SentinelTests(unittest.TestCase):
         finally:
             store.close()
 
+    @requires_encrypted_archive
     def test_ipc_preview_and_import_job(self):
         import io
         import time
