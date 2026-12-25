@@ -171,9 +171,13 @@ class SentinelTests(unittest.TestCase):
 
     def test_markdown_report_preview_and_invalid_header(self):
         p = self.path.with_suffix('.md')
-        p.write_text('# HB Sentinel — Intelligence Report\n\nSynthetic report')
-        self.assertEqual(sentinel.inspect(p)['format'], 'report')
-        p.write_text('# Other report')
+        # Sentinel exports are UTF-8 on every platform, including Windows.
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=repr(newline)):
+                report = newline.join(('# HB Sentinel — Intelligence Report', '', 'Synthetic report'))
+                p.write_bytes(report.encode('utf-8'))
+                self.assertEqual(sentinel.inspect(p)['format'], 'report')
+        p.write_text('# Other report', encoding='utf-8')
         with self.assertRaises(sentinel.SentinelError):
             sentinel.inspect(p)
 
