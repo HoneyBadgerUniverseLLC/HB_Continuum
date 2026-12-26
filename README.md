@@ -2,6 +2,8 @@
 
 ![HB Continuum](hb-classic-banner.svg)
 
+[Project Wiki](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/wiki)
+
 A local archive for email, documents and personal records. Keep copies of the originals, search them and organize research without depending on a cloud service. Encryption is available; local AI is optional.
 
 ## Getting started
