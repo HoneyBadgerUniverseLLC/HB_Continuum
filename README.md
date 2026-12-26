@@ -2,6 +2,10 @@
 
 ![HB Continuum](hb-classic-banner.svg)
 
+<!-- hbu-portfolio-badges -->
+[![Ci](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/HoneyBadgerUniverseLLC/HB_Continuum?include_prereleases)](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases) [![License](https://img.shields.io/github/license/HoneyBadgerUniverseLLC/HB_Continuum)](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/blob/main/LICENSE)
+<!-- /hbu-portfolio-badges -->
+
 [Project Wiki](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/wiki)
 
 A local archive for email, documents and personal records. Keep copies of the originals, search them and organize research without depending on a cloud service. Encryption is available; local AI is optional.
