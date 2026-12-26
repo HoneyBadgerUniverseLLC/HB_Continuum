@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Saved derived research and deterministic chronology."""
 import contextlib
 import io
@@ -29,8 +29,10 @@ class DerivedFixture(unittest.TestCase):
         self.second = archive.ingest(message('Newer', 'two@example.invalid',
                                             'Wed, 15 Mar 2023 09:15:00 +0000'))
         archive.db.close()
-        self.research = Research(Archive(self.root))
+        self.archive = Archive(self.root)
+        self.research = Research(self.archive)
         self.addCleanup(self.research.close)
+        self.addCleanup(self.archive.close)
 
     def db(self):
         return self.research.db

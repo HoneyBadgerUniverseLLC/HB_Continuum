@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Structured dossiers and self-contained evidence binders.
 
 A dossier is an ordered set of evidence pins in the research database. The

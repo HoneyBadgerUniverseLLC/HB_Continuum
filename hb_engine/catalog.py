@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Source-independent catalog database with versioned, additive migrations."""
 import json, sqlite3
 from pathlib import Path

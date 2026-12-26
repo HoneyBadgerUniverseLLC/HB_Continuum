@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Observed co-participation graph: real thread links only, no inference."""
 import tempfile, unittest
 from datetime import datetime, timezone

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Read-only MCP (Model Context Protocol) server over stdio.
 
 Standard library only: JSON-RPC 2.0 on stdin/stdout, no HTTP listener, no

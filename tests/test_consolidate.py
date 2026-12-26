@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Read-only inspection and consolidation planning for several archives."""
 import contextlib
 import io
@@ -74,6 +74,30 @@ class InspectTests(ArchiveBuilder):
         self.assertEqual(report['missing_raw'], 1)
         self.assertTrue(any('no message copies' in problem
                             for problem in report['problems']))
+
+    def test_inspect_equal_count_substituted_message_fails(self):
+        root = self.build('one', [('Alpha', 'a@e.invalid'), ('Beta', 'b@e.invalid')])
+        other = self.build('other', [('Gamma', 'c@e.invalid')])
+        next((root / 'raw').glob('*.eml')).unlink()
+        source = next((other / 'raw').glob('*.eml'))
+        (root / 'raw' / source.name).write_bytes(source.read_bytes())
+        report = consolidate.inspect_source(root)
+        self.assertEqual(report['raw_files'], report['messages'])
+        self.assertEqual(report['missing_raw'], 1)
+        self.assertEqual(report['unexpected_raw'], 1)
+        destination = self.base / 'merged'
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'sources are not ready'):
+            consolidate.execute([root], destination, approve=lambda plan: True)
+        self.assertFalse(destination.exists())
+
+    def test_inspect_missing_raw_directory_is_read_only(self):
+        root = self.build('one', [('Alpha', 'a@e.invalid')])
+        for path in (root / 'raw').iterdir():
+            path.unlink()
+        (root / 'raw').rmdir()
+        report = consolidate.inspect_source(root)
+        self.assertEqual(report['missing_raw'], 1)
+        self.assertFalse((root / 'raw').exists())
 
     def test_inspect_rejects_something_that_is_not_an_archive(self):
         empty = self.base / 'empty'
@@ -294,7 +318,8 @@ class ExecuteTests(ArchiveBuilder):
         destination = self.base / 'merged'
         report = consolidate.execute([first], destination, approve=self.approve)
         self.assertTrue(report['ok'], report['problems'])
-        research = Research(Archive(destination))
+        archive = Archive(destination)
+        research = Research(archive)
         try:
             entries = research.journal_list()
             self.assertEqual([entry['title'] for entry in entries], ['Only note'])
@@ -307,6 +332,7 @@ class ExecuteTests(ArchiveBuilder):
             self.assertEqual(str(items[0]['record_id']), str(entries[0]['id']))
         finally:
             research.close()
+            archive.close()
 
     def test_execute_keeps_same_named_dossiers_apart(self):
         first = self.build('a', [('Alpha', 'a@e.invalid')])
@@ -317,7 +343,8 @@ class ExecuteTests(ArchiveBuilder):
         report = consolidate.execute([first, second], destination, approve=self.approve)
         self.assertTrue(report['ok'], report['problems'])
         from hb_engine import dossier as dossier_module
-        research = Research(Archive(destination))
+        archive = Archive(destination)
+        research = Research(archive)
         try:
             names = [item['name'] for item in dossier_module.list_dossiers(research.db)]
             self.assertEqual(len(names), 2, names)
@@ -327,6 +354,7 @@ class ExecuteTests(ArchiveBuilder):
             self.assertEqual(sorted(entries), ['Note A', 'Note B'])
         finally:
             research.close()
+            archive.close()
 
     def test_execute_resumes_an_interrupted_migration_without_duplicating(self):
         first = self.build('a', [('Alpha', 'a@e.invalid'), ('Bravo', 'b@e.invalid')])
@@ -347,6 +375,98 @@ class ExecuteTests(ArchiveBuilder):
         self.assertTrue(report['ok'], report['problems'])
         self.assertTrue(report['resumed'])
         self.assertEqual(report['coverage']['messages'], 3)
+
+    def test_validate_missing_required_database_fails(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        (destination / 'research.sqlite3').unlink()
+        report = consolidate.validate(destination, self.approved)
+        self.assertFalse(report['ok'])
+        self.assertTrue(any('research.sqlite3' in msg for msg in report['problems']))
+        self.assertFalse((destination / 'research.sqlite3').exists())
+
+    def test_validate_corrupt_raw_message_fails(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        raw = next((destination / 'raw').glob('*.eml'))
+        raw.write_bytes(b'synthetic corruption')
+        report = consolidate.validate(destination, self.approved)
+        self.assertFalse(report['ok'])
+        self.assertTrue(any('failed verification' in msg for msg in report['problems']))
+
+    def test_validate_equal_count_wrong_identity_fails(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        other = self.build('b', [('Bravo', 'b@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        wrong_plan = consolidate.preview([other], destination)
+        report = consolidate.validate(destination, wrong_plan)
+        self.assertFalse(report['ok'])
+        self.assertIn('message identities differ from approved plan', report['problems'])
+
+    def test_resume_changed_source_content_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        def interrupt(*args):
+            raise RuntimeError('synthetic interruption')
+        with self.assertRaises(RuntimeError):
+            consolidate.execute([first], destination, approve=self.approve, progress=interrupt)
+        archive = Archive(first)
+        try:
+            archive.ingest(message('Bravo', 'b@e.invalid'))
+        finally:
+            archive.db.close()
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'plan changed'):
+            consolidate.execute([first], destination, approve=self.approve)
+
+    def test_resume_same_message_count_modified_source_metadata_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        def interrupt(*args):
+            raise RuntimeError('synthetic interruption')
+        with self.assertRaises(RuntimeError):
+            consolidate.execute([first], destination, approve=self.approve, progress=interrupt)
+        # Change research metadata without changing message or object counts.
+        research_material(first)
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'plan changed'):
+            consolidate.execute([first], destination, approve=self.approve)
+
+    def test_source_change_during_approval_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        def modify_source(plan):
+            research_material(first)
+            return True
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'source revision changed'):
+            consolidate.execute([first], destination, approve=modify_source)
+        self.assertFalse(destination.exists())
+
+    def test_resume_completed_destination_refused(self):
+        first = self.build('a', [('Alpha', 'a@e.invalid')])
+        destination = self.base / 'merged'
+        consolidate.execute([first], destination, approve=self.approve)
+        with self.assertRaisesRegex(consolidate.ConsolidationError, 'completed consolidation'):
+            consolidate.execute([first], destination, approve=self.approve)
+
+    def test_cancel_after_messages_does_not_copy_later_stages_and_resumes(self):
+        import threading
+        source = self.build('a', [('Alpha', 'a@e.invalid')], documents=1)
+        destination = self.base / 'merged'
+        stop = threading.Event()
+        stages = []
+        def progress(stage, source, counts):
+            stages.append(stage)
+            stop.set()
+        result = consolidate.execute([source], destination, approve=self.approve,
+                                     progress=progress, cancel_event=stop)
+        self.assertEqual(result['status'], 'cancelled')
+        self.assertEqual(stages, ['messages'])
+        self.assertEqual(len(result['completed']), 1)
+        resumed = consolidate.execute([source], destination, approve=self.approve)
+        self.assertTrue(resumed['ok'], resumed['problems'])
+        self.assertEqual(resumed['coverage']['messages'], 1)
 
     def test_execute_records_that_the_destination_is_not_active(self):
         first = self.build('a', [('Alpha', 'a@e.invalid')])

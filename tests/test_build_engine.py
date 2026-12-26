@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Packaging smoke helper: packaged-module IPC checks against the source CLI."""
 import importlib.util
 import json

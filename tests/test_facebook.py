@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 import json, tempfile, unittest
 from pathlib import Path
 from hb_engine.facebook import preview, import_files, _expand, _extract_items, _normalize

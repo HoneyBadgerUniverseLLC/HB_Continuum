@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Local document ingestion into the source-independent catalog.
 
 Plain text, Markdown, CSV and JSON use built-in UTF-8 extraction. PDF and
@@ -113,31 +113,58 @@ def _extract_text(extension, raw):
     return text, [], 'builtin'
 
 
-def _extract_pdf(raw):
+PDF_TIMEOUT_SECONDS = 35
+PDF_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+
+
+def _extract_pdf(raw, page_count_out=None):
+    """Parse PDFs in an independently terminable worker, without disk plaintext."""
+    import subprocess
+    import sys
+    if importlib.util.find_spec('pypdf') is None:
+        raise ExtractionUnavailable('PDF text extraction requires the optional pypdf package')
+    if len(raw) > MAX_FILE_BYTES:
+        raise DocumentError('PDF exceeds the input limit')
+    if getattr(sys, 'frozen', False):
+        command = [sys.executable, '--internal-pdf-worker']
+    else:
+        command = [sys.executable, '-I', str(Path(__file__).with_name('pdf_worker.py'))]
     try:
-        import pypdf
-    except ImportError:
-        raise ExtractionUnavailable(
-            'PDF text extraction requires the optional pypdf package') from None
+        result = subprocess.run(command, input=raw, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, check=False,
+                                timeout=PDF_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise DocumentError(f'PDF extraction worker failed: {type(exc).__name__}') from None
+    if result.returncode != 0 or len(result.stdout) > PDF_MAX_RESPONSE_BYTES:
+        raise DocumentError('PDF extraction worker exceeded limits or exited unsuccessfully')
     try:
-        reader = pypdf.PdfReader(io.BytesIO(raw))
-    except Exception as exc:
-        raise DocumentError(f'PDF could not be opened: {type(exc).__name__}') from None
-    parts = []
-    pages = []
-    for number, page in enumerate(reader.pages, 1):
-        if number > MAX_PAGES:
-            break
-        try:
-            text = page.extract_text() or ''
-        except Exception as exc:
-            raise DocumentError(f'PDF page {number} could not be extracted: '
-                                f'{type(exc).__name__}') from None
-        if text.strip():
-            pages.append({'kind': 'page', 'page': number,
-                          'characters': len(text)})
-        parts.append(text)
-    return '\n\n'.join(parts), pages, 'pypdf'
+        payload = json.loads(result.stdout)
+        if not isinstance(payload, dict):
+            raise ValueError
+        if 'error' in payload:
+            raise DocumentError('PDF extraction failed or exceeded resource limits')
+        text, pages = payload['text'], payload['pages']
+        if page_count_out is not None:
+            count = payload['page_count']
+            if type(count) is not int or not 0 <= count <= MAX_PAGES:
+                raise ValueError
+            page_count_out.append(count)
+        if not isinstance(text, str) or len(text) > MAX_TEXT_CHARS + 1:
+            raise ValueError
+        if not isinstance(pages, list) or len(pages) > MAX_PAGES:
+            raise ValueError
+        for page in pages:
+            if (not isinstance(page, dict) or page.get('kind') != 'page'
+                    or type(page.get('page')) is not int
+                    or not 1 <= page['page'] <= MAX_PAGES
+                    or type(page.get('characters')) is not int
+                    or not 0 <= page['characters'] <= MAX_TEXT_CHARS + 1):
+                raise ValueError
+    except DocumentError:
+        raise
+    except (ValueError, TypeError, KeyError):
+        raise DocumentError('PDF extraction worker returned an invalid response') from None
+    return text, pages, 'pypdf'
 
 
 def ocr_available():
@@ -152,52 +179,112 @@ def ocr_enabled(prefs):
     return bool(prefs.get('ocr_enabled'))
 
 
-def _ocr_image(raw, suffix, tools):
-    """Run tesseract on one image and return its text."""
+def _run_ocr_pipe(command, raw, deadline, output_limit):
+    """Run a local tool with bounded pipe output and wall time; not a sandbox."""
     import subprocess
-    import tempfile
+    import threading
+    import time
+
+    if len(raw) > MAX_FILE_BYTES or deadline <= time.monotonic():
+        raise DocumentError('OCR input or time limit exceeded')
+    try:
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        raise DocumentError(f'OCR tool could not start: {type(exc).__name__}') from None
+    data = bytearray()
+    errors = []
+
+    def stop():
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    def write_input():
+        try:
+            with proc.stdin as stream:
+                stream.write(raw)
+        except (OSError, ValueError):
+            errors.append('input pipe failed')
+            stop()
+
+    def read_output():
+        try:
+            with proc.stdout as stream:
+                while True:
+                    chunk = stream.read(min(65536, output_limit + 1 - len(data)))
+                    if not chunk:
+                        break
+                    if len(data) + len(chunk) > output_limit:
+                        errors.append('output limit exceeded')
+                        stop()
+                        break
+                    data.extend(chunk)
+        except (OSError, ValueError):
+            errors.append('output pipe failed')
+            stop()
+
+    workers = [threading.Thread(target=write_input, daemon=True),
+               threading.Thread(target=read_output, daemon=True)]
+    for worker in workers:
+        worker.start()
+    try:
+        proc.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        stop()
+        proc.wait()
+        raise DocumentError('OCR time limit exceeded') from None
+    finally:
+        for worker in workers:
+            worker.join(timeout=max(0, min(1, deadline - time.monotonic())))
+    if any(worker.is_alive() for worker in workers):
+        raise DocumentError('OCR pipe did not close within the time limit')
+    if errors or proc.returncode:
+        raise DocumentError('OCR tool failed or exceeded resource limits')
+    return bytes(data)
+
+
+def _ocr_image(raw, suffix, tools, deadline=None):
+    """Pipe an image to Tesseract without staging plaintext on disk."""
+    import time
     if not tools.get('tesseract'):
         raise ExtractionUnavailable('OCR requires the tesseract executable')
-    with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp) / f'image{suffix or ".png"}'
-        source.write_bytes(raw)
-        try:
-            completed = subprocess.run(
-                [tools['tesseract'], str(source), 'stdout', '--psm', '6'],
-                capture_output=True, timeout=OCR_TIMEOUT_SECONDS, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise DocumentError(f'tesseract could not run: {type(exc).__name__}') from None
-    if completed.returncode != 0:
-        raise DocumentError('tesseract returned a non-zero exit status')
-    return completed.stdout.decode('utf-8', 'replace')
+    if deadline is None:
+        deadline = time.monotonic() + OCR_TIMEOUT_SECONDS
+    output = _run_ocr_pipe(
+        [tools['tesseract'], 'stdin', 'stdout', '--psm', '6'],
+        raw, deadline, (MAX_TEXT_CHARS + 1) * 4)
+    return output.decode('utf-8', 'replace')[:MAX_TEXT_CHARS + 1]
 
 
-def _ocr_pdf(raw, tools):
-    """Render PDF pages with pdftoppm, then OCR each rendered page."""
-    import subprocess
-    import tempfile
+def _ocr_pdf(raw, tools, page_count):
+    """Render one bounded page at a time over pipes, under one OCR deadline."""
+    import time
     if not tools.get('pdftoppm') or not tools.get('tesseract'):
         raise ExtractionUnavailable('PDF OCR requires both pdftoppm and tesseract')
-    parts = []
-    pages = []
-    with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp) / 'document.pdf'
-        source.write_bytes(raw)
-        try:
-            completed = subprocess.run(
-                [tools['pdftoppm'], '-r', '200', '-png', '-f', '1',
-                 '-l', str(MAX_PAGES), str(source), str(Path(tmp) / 'page')],
-                capture_output=True, timeout=OCR_TIMEOUT_SECONDS, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise DocumentError(f'pdftoppm could not run: {type(exc).__name__}') from None
-        if completed.returncode != 0:
-            raise DocumentError('pdftoppm returned a non-zero exit status')
-        for number, rendered in enumerate(sorted(Path(tmp).glob('page*.png')), 1):
-            text = _ocr_image(rendered.read_bytes(), '.png', tools)
-            if text.strip():
-                pages.append({'kind': 'page', 'page': number, 'characters': len(text)})
-            parts.append(text)
-    return '\n\n'.join(parts), pages
+    deadline = time.monotonic() + OCR_TIMEOUT_SECONDS
+    parts, pages = [], []
+    remaining = MAX_TEXT_CHARS + 1
+    for number in range(1, min(page_count, MAX_PAGES) + 1):
+        if parts:
+            separator = '\n\n'[:remaining]
+            parts.append(separator)
+            remaining -= len(separator)
+        if remaining <= 0:
+            break
+        rendered = _run_ocr_pipe(
+            [tools['pdftoppm'], '-f', str(number), '-l', str(number),
+             '-singlefile', '-scale-to', '2000', '-png', '-'],
+            raw, deadline, 24 * 1024 * 1024)
+        if not rendered.startswith(b'\x89PNG\r\n\x1a\n'):
+            raise DocumentError('PDF OCR renderer returned an invalid image')
+        text = _ocr_image(rendered, '.png', tools, deadline)[:remaining]
+        if text.strip():
+            pages.append({'kind': 'page', 'page': number, 'characters': len(text)})
+        parts.append(text)
+        remaining -= len(text)
+    return ''.join(parts), pages
 
 
 def _extract_docx(raw):
@@ -250,7 +337,8 @@ def extract_bytes(extension, raw, ocr=None, tools=None):
     if extension in BUILTIN:
         text, pages, extractor = _extract_text(extension, raw)
     elif extension == '.pdf':
-        text, pages, extractor = _extract_pdf(raw)
+        page_count = [] if ocr else None
+        text, pages, extractor = _extract_pdf(raw, page_count)
     elif extension in OCR_IMAGE_TYPES:
         # Images carry no text layer, so OCR is the only extraction route.
         text, pages, extractor = '', [], 'ocr'
@@ -259,7 +347,7 @@ def extract_bytes(extension, raw, ocr=None, tools=None):
     if not text.strip() and ocr:
         tools = tools if tools is not None else ocr_available()
         if extension == '.pdf':
-            text, pages = _ocr_pdf(raw, tools)
+            text, pages = _ocr_pdf(raw, tools, page_count[0])
         elif extension in OCR_IMAGE_TYPES:
             text = _ocr_image(raw, extension, tools)
             pages = [{'kind': 'page', 'page': 1, 'characters': len(text)}] if text.strip() else []

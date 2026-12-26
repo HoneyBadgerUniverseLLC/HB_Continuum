@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Import runs: counts, idempotency, cancellation, failures and sync history."""
 import os, tempfile, threading, unittest
 from pathlib import Path

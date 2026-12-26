@@ -56,8 +56,8 @@ body {
   background: var(--hb-app-bg);
   color: var(--hb-text);
   font-family: var(--hb-font);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 15px;
+  line-height: 1.5;
 }
 
 :focus-visible {

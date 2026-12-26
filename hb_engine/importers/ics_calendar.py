@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """iCalendar (``.ics``) importer.
 
 Reads standard RFC 5545 exports — Google Takeout calendars, Apple Calendar

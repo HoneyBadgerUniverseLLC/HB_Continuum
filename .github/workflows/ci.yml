@@ -68,6 +68,14 @@ jobs:
           fi
       - name: Prove encryption is active
         run: python -c "import sqlcipher3; print('sqlcipher', sqlcipher3.sqlite_version)"
+      - name: Require encrypted managed-object backup and restore
+        run: |
+          python -c "from hb_engine import db, objects_crypto; assert db.encryption_available() and objects_crypto.available()"
+          python -m unittest discover -s tests -p test_encrypted_managed_backup.py -v
+      - name: Require encrypted Sentinel interchange tests with no skips
+        run: |
+          python -c "from hb_engine import db, objects_crypto; assert db.encryption_available() and objects_crypto.available()"
+          python -c "import unittest; suite = unittest.defaultTestLoader.discover('tests', pattern='test_sentinel.py'); result = unittest.TextTestRunner(verbosity=2).run(suite); assert result.wasSuccessful() and result.testsRun >= 12 and not result.skipped"
       - name: Tests with encryption enabled
         run: python -m unittest discover -s tests -v
       - name: Security review vectors
@@ -142,3 +150,19 @@ jobs:
         run: npm ci
       - name: Build and type-check frontend
         run: npm run build
+
+  glib-backport:
+    name: glib 0.18 compatibility backport (optimized Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native GLib dependencies
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev pkg-config
+      - name: Verify application resolves the patched local dependency
+        run: |
+          set -euo pipefail
+          cargo tree --locked --manifest-path src-tauri/Cargo.toml --target x86_64-unknown-linux-gnu -i glib | tee glib-tree.log
+          grep -F '/vendor/glib-0.18.5)' glib-tree.log
+      - name: Run optimized iterator regression
+        run: cargo run --locked --release --manifest-path tests/qa_glib/Cargo.toml

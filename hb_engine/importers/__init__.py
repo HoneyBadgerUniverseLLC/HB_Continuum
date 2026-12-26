@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Importers for static, user-obtained exports.
 
 Each importer implements :class:`hb_engine.importers.base.ArchiveImporter` and

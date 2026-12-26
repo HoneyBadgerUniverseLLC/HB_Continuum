@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Preserve email and attachments in the managed object repository.
 
 Preserve mode keeps the bytes Continuum is responsible for inside the archive:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Install, inspect and remove a real scheduler entry, for smoke testing.
 
 Exit codes: 0 = verified or skipped (reason printed), 1 = verified failure.
