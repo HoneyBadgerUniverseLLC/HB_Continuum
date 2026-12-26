@@ -88,6 +88,38 @@ class DocumentImportTests(unittest.TestCase):
         self.assertEqual(len({row[1] for row in revisions}), 1)
         self.assertIn('renamed', revisions[-1][0])
 
+    def test_live_optional_pdf_text_and_page_reference(self):
+        import io
+        try:
+            from pypdf import PdfWriter
+            from pypdf.generic import (
+                DictionaryObject, NameObject, DecodedStreamObject)
+        except ImportError:
+            self.skipTest("optional pypdf is not installed")
+        from hb_engine.documents import _extract_pdf
+
+        # Create a tiny synthetic text-layer PDF, without external fixtures.
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=200, height=200)
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({
+                NameObject("/F1"): DictionaryObject({
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                }),
+            }),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 20 100 Td (Continuum PDF regression) Tj ET")
+        page[NameObject("/Contents")] = stream
+        output = io.BytesIO()
+        writer.write(output)
+        text, pages, extractor = _extract_pdf(output.getvalue())
+        self.assertIn("Continuum PDF regression", text)
+        self.assertEqual(extractor, "pypdf")
+        self.assertEqual([reference["page"] for reference in pages], [1])
+
     def test_import_history_is_recorded(self):
         import_files([str(self.sources / 'notes.txt')], self.root)
         runs = self.archive.import_history()
