@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 import base64
 import hashlib
 import json
@@ -66,7 +66,7 @@ class TokenEndpointTests(unittest.TestCase):
         class Response:
             def __enter__(self): return self
             def __exit__(self, *exc): return False
-            def read(self): return json.dumps(payload).encode()
+            def read(self, size=-1): return json.dumps(payload).encode()[:size if size >= 0 else None]
         return mock.Mock(return_value=Response())
 
     def test_exchange_sends_the_verifier_and_returns_tokens(self):
@@ -220,6 +220,7 @@ class XOAuth2SyncTests(unittest.TestCase):
         self.assertEqual(method, 'XOAUTH2')
         self.assertEqual(callback(None),
                          b'user=user@example.invalid\x01auth=Bearer tok\x01\x01')
+        self.assertEqual(callback(b'error-challenge'), b'')
 
     def test_explicit_empty_token_fails_closed_instead_of_logging_in(self):
         import tempfile

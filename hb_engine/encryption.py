@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Create and unlock a new encrypted HB Continuum archive.
 
 Two secrets exist, with separate jobs:
@@ -19,7 +19,10 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
+import warnings
 import tempfile
 import threading
 from pathlib import Path
@@ -27,6 +30,7 @@ from pathlib import Path
 from . import db
 
 DESCRIPTOR_NAME = '.hb-encryption.json'
+ROTATION_PENDING = '.hb-rotation-pending'
 DATABASES = ('archive.sqlite3', 'research.sqlite3', 'catalog.sqlite3')
 MIN_PASSWORD = 12
 MAX_PASSWORD = 1024
@@ -307,11 +311,229 @@ def create(root, password, *, initialize=True):
     return status(root)
 
 
+def _sync_directory(path):
+    # POSIX directory fsync orders rename/unlink metadata. Windows directory
+    # handles need a separate platform-specific durability qualification.
+    if os.name == 'nt':
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _descriptor_digest(descriptor):
+    data = json.dumps(_descriptor_payload(descriptor), sort_keys=True,
+                      separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(data).hexdigest()
+
+
+def _file_digest(path):
+    with path.open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def _sync_file(path):
+    # Open writable on Windows, where flushing a read-only handle can fail.
+    with path.open('r+b') as handle:
+        os.fsync(handle.fileno())
+
+
+def _rotation_snapshot(root, paths, old_descriptor, new_descriptor, old_key):
+    """Publish verified encrypted rollback copies before the first rekey."""
+    from .backup import copydb
+    pending = root / ROTATION_PENDING
+    if pending.exists() or pending.is_symlink():
+        raise EncryptionError('unfinished password rotation; unlock to recover first')
+    stage = Path(tempfile.mkdtemp(prefix='.hb-rotation-stage-', dir=root))
+    try:
+        hashes = {}
+        for path in paths:
+            target = stage / path.name
+            copydb(path, target, key=old_key)
+            os.chmod(target, 0o600)
+            if not _rotation_key_opens(target, old_key):
+                raise EncryptionError('rotation backup failed key verification')
+            _sync_file(target)
+            hashes[path.name] = _file_digest(target)
+        manifest = {'version': 1, 'old': _descriptor_digest(old_descriptor),
+                    'new': _descriptor_digest(new_descriptor), 'databases': hashes}
+        with (stage / 'manifest.json').open('x', encoding='utf-8') as handle:
+            json.dump(manifest, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _sync_directory(stage)
+        os.rename(stage, pending)
+        _sync_directory(root)
+    except BaseException:
+        # Once published, retain the snapshots even on a directory-sync error.
+        # No subsequent rekey has started if this helper raises.
+        if stage.exists():
+            shutil.rmtree(stage)
+        raise
+
+
+def _rotation_manifest(root):
+    pending = root / ROTATION_PENDING
+    if pending.is_symlink() or not pending.is_dir():
+        raise EncryptionError('invalid rotation recovery directory')
+    try:
+        path = pending / 'manifest.json'
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('missing manifest')
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+        hashes = manifest['databases']
+        if (manifest['version'] != 1 or not isinstance(hashes, dict)
+                or 'archive.sqlite3' not in hashes
+                or not set(hashes).issubset(DATABASES)):
+            raise ValueError('invalid manifest')
+        for value in [manifest['old'], manifest['new'], *hashes.values()]:
+            if (not isinstance(value, str) or len(value) != 64
+                    or any(c not in '0123456789abcdef' for c in value)):
+                raise ValueError('invalid digest')
+        return manifest
+    except (OSError, ValueError, KeyError, TypeError):
+        raise EncryptionError('invalid password rotation recovery manifest') from None
+
+
+def _clear_rotation_snapshot(root):
+    """Remove copies only after the live files and descriptor are verified.
+
+    Manifest is last so interrupted cleanup can be retried after verification.
+    """
+    pending = root / ROTATION_PENDING
+    if not pending.exists():
+        return
+    manifest = _rotation_manifest(root)
+    for name in manifest['databases']:
+        (pending / name).unlink(missing_ok=True)
+    _sync_directory(pending)
+    # Rename the empty-of-database-copies directory before deleting its manifest:
+    # a crash cannot leave a live recovery marker without its manifest.
+    done = Path(tempfile.mkdtemp(prefix='.hb-rotation-clean-', dir=root))
+    done.rmdir()
+    os.rename(pending, done)
+    _sync_directory(root)
+    shutil.rmtree(done)
+    _sync_directory(root)
+
+
+# tempfile's generated suffix is eight lowercase alphanumeric/underscore
+# characters. Never treat an arbitrary user directory as a recovery workspace.
+_ROTATION_ORPHAN = re.compile(r'\.hb-rotation-(stage|clean|restore)-[a-z0-9_]{8}\Z')
+
+
+def _rotation_orphans(root):
+    return [path for path in root.iterdir() if _ROTATION_ORPHAN.fullmatch(path.name)]
+
+
+def _cleanup_rotation_orphans(root):
+    """Only under sync_lock, after verifying the live archive and descriptor.
+
+    A pending snapshot is authoritative until recovery has completed. Refuse
+    symlinks, unexpected entries and unrecognized staging names rather than
+    recursively deleting anything selected by a wildcard.
+    """
+    pending = root / ROTATION_PENDING
+    if pending.exists() or pending.is_symlink():
+        return
+    allowed_stage = {'manifest.json'}
+    for name in DATABASES:
+        allowed_stage.update(name + suffix for suffix in ('', '-wal', '-shm', '-journal'))
+    for path in _rotation_orphans(root):
+        try:
+            kind = _ROTATION_ORPHAN.fullmatch(path.name).group(1)
+            mode = path.lstat().st_mode
+            if kind == 'restore':
+                if not stat.S_ISREG(mode):
+                    raise OSError('unexpected recovery temporary file type')
+                path.unlink()
+                continue
+            if not stat.S_ISDIR(mode):
+                raise OSError('unexpected recovery directory type')
+            allowed = allowed_stage if kind == 'stage' else {'manifest.json'}
+            entries = list(path.iterdir())
+            if any(child.name not in allowed or
+                   not stat.S_ISREG(child.lstat().st_mode) for child in entries):
+                raise OSError('unexpected recovery directory contents')
+            # Do not recurse or follow links. If interrupted, another unlock
+            # can retry the same strictly bounded list.
+            for child in entries:
+                child.unlink()
+            _sync_directory(path)
+            path.rmdir()
+        except OSError as exc:
+            warnings.warn(f'Preserved rotation orphan {path.name}: {exc}',
+                          RuntimeWarning, stacklevel=2)
+    _sync_directory(root)
+
+
+def _recover_rotation(root, descriptor, key):
+    """Under sync_lock, recover the descriptor's currently authoritative key.
+
+    Never replace live files unless every encrypted snapshot is authenticated
+    by its key and matches the recorded bytes. Keep snapshots intact until all
+    restored files are verified, making recovery repeatable after interruption.
+    """
+    pending = root / ROTATION_PENDING
+    manifest = _rotation_manifest(root)
+    state = _descriptor_digest(descriptor)
+    if state not in (manifest['old'], manifest['new']):
+        raise EncryptionError('password rotation descriptor conflicts with recovery checkpoint')
+    paths = [root / name for name in manifest['databases']]
+    if any(path.is_symlink() for path in paths):
+        raise EncryptionError('unsafe rotation database path')
+    if all(_rotation_key_opens(path, key) for path in paths):
+        _clear_rotation_snapshot(root)
+        return
+    if state != manifest['old']:
+        raise EncryptionError('committed password rotation needs manual recovery')
+    for path in paths:
+        snapshot = pending / path.name
+        if (snapshot.is_symlink() or not snapshot.is_file()
+                or _file_digest(snapshot) != manifest['databases'][path.name]
+                or not _rotation_key_opens(snapshot, key)):
+            raise EncryptionError('incorrect password or invalid rotation recovery snapshot')
+    # All backup files validated first. A second crash can replay this loop.
+    for path in paths:
+        if _rotation_key_opens(path, key):
+            continue
+        fd, tmp_name = tempfile.mkstemp(prefix='.hb-rotation-restore-', dir=root)
+        os.close(fd)
+        temp = Path(tmp_name)
+        try:
+            shutil.copyfile(pending / path.name, temp)
+            _sync_file(temp)
+            if _file_digest(temp) != manifest['databases'][path.name]:
+                raise EncryptionError('rotation recovery copy verification failed')
+            # A replaced DB cannot be paired with another key's WAL/SHM.
+            for suffix in ('-wal', '-shm', '-journal'):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            os.replace(temp, path)
+            _sync_directory(root)
+        finally:
+            temp.unlink(missing_ok=True)
+    if not all(_rotation_key_opens(path, key) for path in paths):
+        raise EncryptionError('password rotation recovery could not be verified')
+    _clear_rotation_snapshot(root)
+
+
 def unlock(root, password):
     """Derive the key and verify every existing database before binding it."""
     root = Path(root).expanduser().resolve()
     descriptor = read_descriptor(root)
     key = _derive_key(password, descriptor)
+    pending = root / ROTATION_PENDING
+    if pending.exists() or pending.is_symlink():
+        from .sync_lock import sync_lock, SyncBusy
+        try:
+            with sync_lock(root):
+                if read_descriptor(root) != descriptor:
+                    raise EncryptionError('archive changed during unlock; retry')
+                _recover_rotation(root, descriptor, key)
+        except SyncBusy as exc:
+            raise EncryptionError(str(exc)) from None
     try:
         for name in DATABASES:
             path = root / name
@@ -339,8 +561,25 @@ def unlock(root, password):
         # A version-1 archive predates managed objects. Add a content key on the
         # first successful unlock; the database key itself is unchanged.
         content = _upgrade_descriptor(root, descriptor, key)
+        descriptor = read_descriptor(root)
     else:
         content = None
+    # Authentication and database checks must precede orphan removal. Recheck
+    # under the same cooperative write lock used by password rotation.
+    if _rotation_orphans(root):
+        from .sync_lock import sync_lock, SyncBusy
+        try:
+            with sync_lock(root):
+                if (read_descriptor(root) != descriptor
+                        or (root / ROTATION_PENDING).exists()
+                        or (root / ROTATION_PENDING).is_symlink()
+                        or not (root / 'archive.sqlite3').is_file()
+                        or not all(_rotation_key_opens(root / name, key)
+                                   for name in DATABASES if (root / name).exists())):
+                    raise EncryptionError('archive changed before rotation cleanup; retry')
+                _cleanup_rotation_orphans(root)
+        except SyncBusy as exc:
+            raise EncryptionError(str(exc)) from None
     db.bind_session_key(root, key)
     if content is not None:
         bind_content_key(root, content)
@@ -361,14 +600,31 @@ def _rekey_database(path, old_key, new_key):
         conn.close()
 
 
+def _rotation_key_opens(path, key):
+    """Independently verify a database after the rekey connection is closed."""
+    if not path.is_file() or path.is_symlink():
+        return False
+    try:
+        conn = db.connect(path, key=key, readonly=True)
+        try:
+            conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
 def change_password(root, old_password, new_password):
     """Rotate the password: rekey every database and rewrap the content key.
 
     Preserved objects are **not** re-encrypted: they are sealed under the
     archive content key, which is merely rewrapped under the new password-
-    derived key. If a database cannot be rekeyed, the ones already changed are
-    rekeyed back to the old key and the descriptor is left untouched, so a
-    failure never strands an archive with half a password.
+    derived key. Verify all database keys before and after rekeying. Ordinary
+    errors before descriptor publication trigger a verified rollback; errors
+    after publication are reported according to the actual descriptor/key state.
+    A durable encrypted snapshot precedes mutation; unlock recovers a pending
+    interrupted rotation using the currently authoritative descriptor.
     """
     root = Path(root).expanduser().resolve()
     if not is_encrypted_archive(root):
@@ -397,29 +653,72 @@ def change_password(root, old_password, new_password):
     new_descriptor = dict(descriptor)
     new_descriptor['salt'] = new_salt
     new_key = _derive_key(new_password, new_descriptor)
-    rekeyed = []
-    try:
-        for name in DATABASES:
-            path = root / name
-            if not path.is_file():
-                continue
-            _rekey_database(path, old_key, new_key)
-            rekeyed.append(path)
-    except BaseException:
-        for path in rekeyed:
-            try:
-                _rekey_database(path, new_key, old_key)
-            except Exception:
-                pass
-        raise EncryptionError(
-            'password change failed and was rolled back; the old password still '
-            'opens this archive') from None
+    paths = [root / name for name in DATABASES if (root / name).is_file()]
+    if not paths or not all(_rotation_key_opens(path, old_key) for path in paths):
+        raise EncryptionError('incorrect password or unreadable encrypted archive')
+    # Complete wrapping before touching the databases: it can itself fail.
     if content is not None:
         new_descriptor['version'] = 2
         new_descriptor['objects'] = OBJECT_CODEC
         new_descriptor['wrapped_content_key'] = objects_crypto.wrap_content_key(
             new_key, content)
-    _rewrite_descriptor(root, new_descriptor)
+    from .sync_lock import sync_lock, SyncBusy
+    try:
+        with sync_lock(root):
+            if read_descriptor(root) != descriptor or not all(
+                    _rotation_key_opens(path, old_key) for path in paths):
+                raise EncryptionError('archive changed before password rotation')
+            _cleanup_rotation_orphans(root)
+            _rotation_snapshot(root, paths, descriptor, new_descriptor, old_key)
+            try:
+                for path in paths:
+                    _rekey_database(path, old_key, new_key)
+                    if not _rotation_key_opens(path, new_key):
+                        raise EncryptionError('new database key failed verification')
+                _rewrite_descriptor(root, new_descriptor)
+                if read_descriptor(root) != new_descriptor:
+                    raise EncryptionError('new encryption descriptor failed verification')
+            except BaseException:
+                # A write may fail after os.replace (for example directory fsync).
+                # Never roll database keys back under an already-new descriptor.
+                db.clear_session_key(root)
+                clear_content_key(root)
+                try:
+                    observed = read_descriptor(root)
+                except EncryptionError:
+                    observed = None
+                if observed == new_descriptor and all(
+                        _rotation_key_opens(path, new_key) for path in paths):
+                    raise EncryptionError(
+                        'password change was committed but final publication reported an error; '
+                        'the new password opens all databases, verify a backup before continuing') from None
+                if observed != descriptor:
+                    raise EncryptionError(
+                        'password change failed with an uncertain descriptor; '
+                        'do not retry or modify the archive; recovery is required') from None
+                # Inspect every path, including a rekey call that changed a key
+                # and then raised. No unverified rollback-success claims.
+                for path in paths:
+                    if _rotation_key_opens(path, old_key):
+                        continue
+                    if _rotation_key_opens(path, new_key):
+                        try:
+                            _rekey_database(path, new_key, old_key)
+                        except Exception:
+                            # Independently check the actual state below, even
+                            # when the rollback call raises after changing a key.
+                            pass
+                if all(_rotation_key_opens(path, old_key) for path in paths):
+                    _clear_rotation_snapshot(root)
+                    raise EncryptionError(
+                        'password change failed; rollback verified, the old password '
+                        'opens all databases') from None
+                raise EncryptionError(
+                    'password change failed; rollback could not be verified. '
+                    'Do not retry or modify the archive; recovery is required') from None
+            _clear_rotation_snapshot(root)
+    except SyncBusy as exc:
+        raise EncryptionError(str(exc)) from None
     db.bind_session_key(root, new_key)
     if content is not None:
         bind_content_key(root, content)

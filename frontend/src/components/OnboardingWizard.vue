@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { useEngineJob } from "../composables/useEngineJob";
 
 const props = defineProps<{
   onError: (message: string) => void;
@@ -31,7 +32,10 @@ interface Preflight {
 }
 
 const step = ref(1);
-const path = ref("~/.hb-continuum");
+// The current engine archive path is the source of truth; the wizard must not
+// invent a different default (e.g. ~/.hb-continuum) and silently relocate the
+// archive the rest of the app is pointing at.
+const path = ref("");
 const encrypted = ref(false);
 const storageMode = ref<"Preserve" | "Reference">("Preserve");
 const password = ref("");
@@ -39,8 +43,15 @@ const passwordAgain = ref("");
 const preflight = ref<Preflight | null>(null);
 const busy = ref(false);
 const notice = ref("");
-const importing = ref<{ kind: string; path: string } | null>(null);
-const importResult = ref("");
+const importPaths = ref<string[]>([]);
+const importSurvey = ref<any>(null);
+const importResult = ref<any>(null);
+const {
+  busy: importBusy,
+  progress: importProgress,
+  start: startJob,
+  cancel: cancelJob,
+} = useEngineJob();
 
 const freeSpace = computed(() => {
   const bytes = preflight.value?.disk.free_bytes;
@@ -109,52 +120,86 @@ async function loadPreflight() {
   }
 }
 
-async function pickImport(kind: "mbox" | "facebook" | "documents") {
+async function loadArchivePath() {
+  try {
+    const status = (await invoke("archive_status")) as { path?: string };
+    if (status && typeof status.path === "string" && status.path) {
+      path.value = status.path;
+    }
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
+async function chooseImportFiles() {
   try {
     const selected = await open({
-      multiple: kind !== "mbox",
-      title:
-        kind === "mbox"
-          ? "Choose a Google Takeout .mbox file"
-          : kind === "facebook"
-            ? "Choose your Facebook export folder"
-            : "Choose documents or .eml files",
+      multiple: true,
+      title: "Choose email, documents or archives to import",
     });
     if (!selected) return;
-    importing.value = {
-      kind,
-      path: Array.isArray(selected) ? selected.join(",") : String(selected),
-    };
+    importPaths.value = Array.isArray(selected) ? selected : [selected];
+    importSurvey.value = null;
+    importResult.value = null;
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
+async function chooseImportFolder() {
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: "Choose a folder to import",
+    });
+    if (!selected || Array.isArray(selected)) return;
+    importPaths.value = [selected];
+    importSurvey.value = null;
+    importResult.value = null;
+  } catch (e) {
+    props.onError(String(e));
+  }
+}
+
+async function runSurvey() {
+  importSurvey.value = null;
+  importResult.value = null;
+  try {
+    importSurvey.value = (await invoke("intake_survey", {
+      paths: importPaths.value,
+      mode: storageMode.value,
+    })) as any;
   } catch (e) {
     props.onError(String(e));
   }
 }
 
 async function runImport() {
-  if (!importing.value) return;
-  busy.value = true;
-  importResult.value = "";
+  if (!importPaths.value.length) return;
+  importResult.value = null;
   try {
-    const paths = importing.value.path.split(",");
-    if (importing.value.kind === "facebook") {
-      await invoke("facebook_import", { paths });
-      importResult.value = "Facebook export imported.";
-    } else if (importing.value.kind === "documents") {
-      await invoke("document_import", { paths });
-      importResult.value = "Documents imported.";
-    } else {
-      await invoke("import_eml", { paths });
-      importResult.value = "Mail archive imported.";
+    const outcome = await startJob("intake_run", {
+      paths: importPaths.value,
+      mode: storageMode.value,
+    });
+    if (outcome.event === "job_error") {
+      props.onError(String(outcome.message || "Import failed"));
+      return;
     }
-    props.onDone();
+    importResult.value = outcome.result;
+    // A cancelled run kept its partial work; do not leave the wizard until the
+    // user has seen the result and either retried or chosen to move on.
+    if (outcome.result?.status === "ok" && !outcome.result.cancelled) {
+      props.onDone();
+    }
   } catch (e) {
     props.onError(String(e));
-  } finally {
-    busy.value = false;
   }
 }
 
 onMounted(() => {
+  void loadArchivePath();
   void loadPreflight();
 });
 </script>
@@ -275,28 +320,67 @@ onMounted(() => {
       <h2>Bring in your first records</h2>
       <p class="meta">
         Nothing is uploaded. Every import is local and can be repeated safely.
+        Choose any mix of <code>.eml</code>, <code>.mbox</code>, Facebook exports,
+        documents or structured files; the survey explains what will happen before
+        anything is written.
       </p>
-      <div class="cards">
-        <button class="card" @click="pickImport('mbox')">
-          <strong>Google Takeout mail</strong>
-          <span class="meta">Choose the .mbox file from a Takeout archive</span>
-        </button>
-        <button class="card" @click="pickImport('facebook')">
-          <strong>Facebook export folder</strong>
-          <span class="meta">Folder containing your JSON download</span>
-        </button>
-        <button class="card" @click="pickImport('documents')">
-          <strong>Documents and .eml files</strong>
-          <span class="meta">PDF, DOCX, text, Markdown or saved mail</span>
-        </button>
-      </div>
-      <p v-if="importing" class="meta">Selected: {{ importing.path }}</p>
+      <p v-if="importProgress" class="meta job-progress" aria-live="polite">
+        {{ importProgress }}
+      </p>
       <div class="row">
-        <button :disabled="busy || !importing" @click="runImport">Import</button>
-        <button @click="step = 2">Back</button>
-        <button @click="onDone">Skip for now</button>
+        <button :disabled="importBusy" @click="chooseImportFiles">Choose files…</button>
+        <button :disabled="importBusy" @click="chooseImportFolder">Choose a folder…</button>
+        <label class="mode">
+          Storage mode
+          <select v-model="storageMode" :disabled="importBusy">
+            <option value="Preserve">Preserve — copy originals into the archive</option>
+            <option value="Reference">Reference — keep only the path</option>
+          </select>
+        </label>
+        <button :disabled="!importPaths.length || importBusy" @click="runSurvey">Survey</button>
+        <button :disabled="!importPaths.length || importBusy" @click="runImport">
+          {{ importBusy ? "Importing…" : "Import" }}
+        </button>
+        <button v-if="importBusy" @click="cancelJob">Cancel</button>
       </div>
-      <p v-if="importResult" class="notice">{{ importResult }}</p>
+      <p v-if="importPaths.length" class="meta">
+        {{ importPaths.length === 1 ? importPaths[0] : importPaths.length + " selections" }}
+      </p>
+
+      <div v-if="importSurvey" class="survey">
+        <p class="meta">
+          {{ importSurvey.files_discovered.toLocaleString() }} files ·
+          {{ importSurvey.storage_mode }} mode
+          <span v-if="importSurvey.encrypted"> · encrypted archive</span>
+        </p>
+        <ul v-if="importSurvey.unsupported && importSurvey.unsupported.length" class="errors">
+          <li v-for="item in importSurvey.unsupported" :key="item.path">
+            <span class="meta">{{ item.path }}</span> {{ item.reason }}
+          </li>
+        </ul>
+        <ul v-if="importSurvey.problems && importSurvey.problems.length" class="errors">
+          <li v-for="(problem, i) in importSurvey.problems" :key="i">{{ problem }}</li>
+        </ul>
+      </div>
+
+      <div v-if="importResult">
+        <p class="meta">
+          Import finished: {{ importResult.totals.preserved_objects.toLocaleString() }} objects
+          preserved · {{ importResult.totals.indexed_records.toLocaleString() }} records indexed ·
+          {{ importResult.totals.duplicates.toLocaleString() }} already present ·
+          {{ importResult.totals.unsupported.toLocaleString() }} preserved but not indexed ·
+          {{ importResult.totals.errors.length }} errors
+          <span v-if="importResult.cancelled">· cancelled, completed work was kept</span>
+        </p>
+        <ul v-if="importResult.totals.errors.length" class="errors">
+          <li v-for="(error, i) in importResult.totals.errors" :key="i">{{ error }}</li>
+        </ul>
+      </div>
+
+      <div class="row">
+        <button :disabled="importBusy" @click="step = 2">Back</button>
+        <button :disabled="importBusy" @click="onDone">Skip for now</button>
+      </div>
       <p class="meta">
         Synchronizing an IMAP account with an app password or OAuth2 is available in
         the Sync workspace at any time.
@@ -376,25 +460,31 @@ fieldset {
   font-size: 0.8rem;
   color: var(--hb-muted, #5c5c66);
 }
-.cards {
-  display: grid;
-  gap: 0.75rem;
-  margin: 1rem 0;
-}
-.card {
-  text-align: left;
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--hb-border, #d8d8dc);
-  border-radius: 0.5rem;
-  background: transparent;
-  cursor: pointer;
-  display: grid;
-  gap: 0.25rem;
-}
 .row {
   display: flex;
   gap: 0.75rem;
   margin-top: 1rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.mode {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--hb-muted, #5c5c66);
+}
+.job-progress {
+  font-variant-numeric: tabular-nums;
+}
+.survey {
+  margin: 0.5rem 0 1rem;
+}
+.errors {
+  color: #9a5b00;
+  font-size: 0.8rem;
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
 }
 .notice {
   font-weight: 600;

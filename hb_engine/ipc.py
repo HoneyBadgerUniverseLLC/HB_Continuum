@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Versioned, newline-delimited JSON IPC for the desktop shell.
 
 One JSON object per line. Requests carry a protocol_version, request_id,
@@ -15,12 +15,17 @@ from pathlib import Path
 
 PROTOCOL_VERSION = 1
 
+# Bound the completed-job history kept for cancel/lock lookups.
+MAX_JOB_HISTORY = 64
+# Grace period for cancelled jobs to finish before the engine process exits.
+SHUTDOWN_JOIN_SECONDS = 5
+
 # Methods that only report state. They are answered while the archive is locked
 # and, just as importantly, they do not count as user activity, so polling them
 # cannot hold an idle archive open.
 PASSIVE_METHODS = frozenset({
     'ping', 'shutdown', 'encryption_status', 'encryption_unlock',
-    'archive_status', 'archive_manager', 'encryption_keychain_status'})
+    'archive_status', 'archive_manager', 'archive_can_switch', 'encryption_keychain_status'})
 
 def _error(request_id, code, message):
     return {'protocol_version': PROTOCOL_VERSION, 'request_id': request_id,
@@ -116,6 +121,7 @@ def _archive_status(root):
     root = Path(root).expanduser()
     return {
         'path': str(root),
+        'boundary_acknowledged': _boundary_notice_acknowledged(root),
         'exists': ((root / 'archive.sqlite3').is_file()
                    and not (root / 'archive.sqlite3').is_symlink()),
         'databases': {
@@ -507,7 +513,9 @@ def _record(root, record_id):
             'revision_index': row[12], 'revisions': revisions,
             'attachments': attachments if isinstance(attachments, list) else []}
 
-def _verify(root):
+def _verify(root, progress=None, cancel_event=None):
+    """Authenticate and hash the stored message copies, including sealed copies."""
+    from .rawstore import RawStore, RawStoreError
     root = Path(root)
     path = root / 'archive.sqlite3'
     if not path.is_file():
@@ -517,24 +525,23 @@ def _verify(root):
         hashes = [h for h, in conn.execute('SELECT hash FROM messages')]
     finally:
         conn.close()
-    bad = []
-    for h in hashes:
-        if not _valid_hash(h):
-            bad.append(h)
-            continue
-        raw = root / 'raw' / (h + '.eml')
+    directory = root / 'raw'
+    store = None
+    if directory.is_dir() and not directory.is_symlink():
         try:
-            if raw.is_symlink() or not raw.is_file():
-                if not (root / 'raw' / (h + '.eml.enc')).is_file():
-                    bad.append(h)
-                    continue
-            else:
-                with raw.open('rb') as f:
-                    if hashlib.file_digest(f, 'sha256').hexdigest() != h:
-                        bad.append(h)
-        except OSError:
+            store = RawStore(root)
+        except RawStoreError as exc:
+            raise IPCError('VERIFY_FAILED', str(exc)) from None
+    bad = []
+    for index, h in enumerate(hashes, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise IPCError('CANCELLED', 'Integrity verification cancelled')
+        if not _valid_hash(h) or store is None or not store.verify(h):
             bad.append(h)
+        if progress is not None and (index % 64 == 0 or index == len(hashes)):
+            progress(index, len(hashes))
     return {'checked': len(hashes), 'bad': bad}
+
 
 def _health(root):
     """Read-only consistency report; never migrates or writes to the archive."""
@@ -751,6 +758,29 @@ def _thread_tree(root, params):
     return result
 
 
+def _boundary_notice_acknowledged(root):
+    """Read archive-local acknowledgement; invalid or absent logs do not count."""
+    root = Path(root).expanduser()
+    path = root / 'boundary-notice.log'
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with path.open('r', encoding='utf-8') as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(record, dict)
+                        and record.get('notice') == 'encryption-boundary-v1'
+                        and isinstance(record.get('archive'), str)
+                        and Path(record['archive']).expanduser().resolve() == root.resolve()):
+                    return True
+    except (OSError, UnicodeError, RuntimeError):
+        return False
+    return False
+
+
 def _acknowledge_boundary_notice(root):
     """Record that the user accepted the encryption boundary notice.
 
@@ -760,6 +790,8 @@ def _acknowledge_boundary_notice(root):
     """
     import datetime
     path = Path(root).expanduser() / 'boundary-notice.log'
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise IPCError('NOTICE_LOG_UNWRITABLE', 'unsafe acknowledgement log')
     record = {
         'acknowledged_at': datetime.datetime.now(datetime.timezone.utc)
                                    .isoformat(timespec='seconds'),
@@ -1652,6 +1684,14 @@ def _schedule_profile_save(root, params):
                    bool(payload.get('enabled', False)))
     base = Path(root)
     profiles = config(base)
+    existing = profiles.get(item['name'], {})
+    if existing.get('auth_method') == 'google_oauth':
+        if existing.get('host') != item['host'] or existing.get('user') != item['user']:
+            raise IPCError('INVALID_PARAMS', 'Create a new profile to change an OAuth account identity.')
+        item['auth_method'] = 'google_oauth'
+        if item['enabled']:
+            from .schedule import require_oauth_pilot
+            require_oauth_pilot(base, item)
     profiles[item['name']] = item
     write_json(base / 'schedule.json', profiles)
     return {'profile': item}
@@ -1663,6 +1703,9 @@ def _schedule_profile_enabled(root, name, enabled):
     profiles = config(base)
     if label not in profiles:
         raise IPCError('NOT_FOUND', 'unknown schedule profile')
+    if enabled:
+        from .schedule import require_oauth_pilot
+        require_oauth_pilot(base, profiles[label])
     profiles[label]['enabled'] = bool(enabled)
     write_json(base / 'schedule.json', profiles)
     return {'name': label, 'enabled': bool(enabled)}
@@ -1979,22 +2022,39 @@ class IPCServer:
         """Run work(cancel_event) on a daemon thread; emit job_complete/job_error."""
         job_id = uuid.uuid4().hex
         cancel_event = threading.Event()
-        job = {'id': job_id, 'cancel_event': cancel_event, 'done': False}
+        job = {'id': job_id, 'cancel_event': cancel_event, 'done': False,
+               'thread': None}
+        # Bound the completed-job history so a long-running desktop session
+        # cannot grow `_jobs` without limit; only finished jobs are evicted.
+        done_jobs = [job_id for job_id, job in self._jobs.items() if job['done']]
+        excess = len(self._jobs) + 1 - MAX_JOB_HISTORY
+        for old_job_id in done_jobs[:max(0, excess)]:
+            del self._jobs[old_job_id]
         self._jobs[job_id] = job
 
         def runner():
             try:
                 result = work(job_id, cancel_event)
-                self._write(_event('job_complete', job_id=job_id, result=result))
+                outcome = _event('job_complete', job_id=job_id, result=result)
             except IPCError as exc:
-                self._write(_event('job_error', job_id=job_id, code=exc.code, message=str(exc)))
+                outcome = _event('job_error', job_id=job_id, code=exc.code, message=str(exc))
             except Exception as exc:
-                self._write(_event('job_error', job_id=job_id, code='INTERNAL_ERROR',
-                                   message=type(exc).__name__ + ': ' + str(exc)))
+                outcome = _event('job_error', job_id=job_id, code='INTERNAL_ERROR',
+                                 message=type(exc).__name__ + ': ' + str(exc))
             finally:
-                job['done'] = True
+                # A completed operation is activity. Update before exposing the
+                # terminal event, so idle expiry does not race with completion.
+                self._last_activity = _monotonic()
+            line = json.dumps(outcome, ensure_ascii=False)
+            with self._lock:
+                try:
+                    self.out.write(line + '\n')
+                finally:
+                    job['done'] = True
+                self.out.flush()
 
-        threading.Thread(target=runner, daemon=True).start()
+        job['thread'] = threading.Thread(target=runner, daemon=True)
+        job['thread'].start()
         return {'job_id': job_id, 'status': 'started'}
 
     def _start_summarize(self, params):
@@ -2035,6 +2095,24 @@ class IPCServer:
             finally:
                 summarizer.close()
 
+        return self._start_job(work)
+
+    def _start_schedule_oauth(self, params):
+        from .schedule import config, oauth_authorize
+        from .oauth_local import OAuthError
+        from .sync_lock import SyncBusy
+        name, path = params.get('name'), params.get('client_file')
+        if not isinstance(name, str) or name not in config(self.root):
+            raise IPCError('NOT_FOUND', 'unknown schedule profile')
+        if not isinstance(path, str) or not path or len(path) > 4096:
+            raise IPCError('INVALID_PARAMS', 'Select the local Desktop OAuth client JSON file.')
+
+        def work(job_id, cancel_event):
+            self._write(_event('progress', job_id=job_id, done=0, total=1, hash='', status='Waiting for browser authorization'))
+            try:
+                return oauth_authorize(self.root, name, path, cancel_event)
+            except (OAuthError, SyncBusy):
+                raise IPCError('OAUTH_ERROR', 'Authorization not completed. Verify the desktop client, provider consent and paused profile.') from None
         return self._start_job(work)
 
     def _start_schedule_run(self, params):
@@ -2451,11 +2529,20 @@ class IPCServer:
             if method == 'ping':
                 return _result(request_id, {'pong': True, 'protocol_version': PROTOCOL_VERSION})
             if method == 'encryption_status':
+                # Polling must enforce the deadline without refreshing it, so
+                # an idle desktop clears its visible decrypted workspace.
+                try:
+                    self._enforce_auto_lock()
+                except IPCError as exc:
+                    if exc.code != 'ARCHIVE_LOCKED':
+                        raise
                 return _result(request_id,
                                {**_encryption_status(self.root),
                                 'auto_lock': self._auto_lock_status()})
             if method == 'encryption_unlock':
-                return _result(request_id, _encryption_unlock(self.root, params))
+                result = _encryption_unlock(self.root, params)
+                self._last_activity = _monotonic()
+                return _result(request_id, result)
             if method == 'encryption_keychain_status':
                 return _result(request_id, _encryption_keychain_status(self.root))
             if method == 'encryption_keychain_remember':
@@ -2470,6 +2557,10 @@ class IPCServer:
                 return _result(request_id, _encryption_lock(self.root))
             if method == 'archive_status':
                 return _result(request_id, _archive_status(self.root))
+            if method == 'archive_can_switch':
+                if any(not job['done'] for job in self._jobs.values()):
+                    raise IPCError('ARCHIVE_BUSY', 'Finish active archive jobs before switching')
+                return _result(request_id, {'ready': True})
             if method == 'archive_manager':
                 return _result(request_id, _archive_manager(self.root))
             if method == 'object_preview':
@@ -2482,6 +2573,22 @@ class IPCServer:
                 return _result(request_id, self._consolidate_preview(params))
             if method == 'consolidate_execute':
                 return _result(request_id, self._start_consolidate_execute(params))
+            if method == 'sentinel_status':
+                from . import sentinel
+                return _result(request_id, sentinel.schedule_status(self.root))
+            if method == 'sentinel_configure':
+                from . import sentinel
+                return _result(request_id, sentinel.configure(self.root, params.get('path'), params.get('enabled')))
+            if method in ('sentinel_preview', 'sentinel_import'):
+                from . import sentinel
+                path = params.get('path')
+                if not isinstance(path, str) or not path.strip():
+                    raise IPCError('INVALID_PARAMS', 'Choose a Sentinel export path')
+                if method == 'sentinel_preview':
+                    return _result(request_id, sentinel.inspect(path))
+                def work(job_id, cancel_event):
+                    return sentinel.ingest(path, self.root, cancel_event=cancel_event)
+                return _result(request_id, self._start_job(work))
             if method == 'intake_survey':
                 return _result(request_id, self._intake_survey(params))
             if method == 'intake_run':
@@ -2577,6 +2684,13 @@ class IPCServer:
                 return _result(request_id, _record(self.root, params.get('record_id')))
             if method == 'verify':
                 return _result(request_id, _verify(self.root))
+            if method == 'verify_job':
+                def work(job_id, cancel_event):
+                    def progress(done, total):
+                        self._write(_event('progress', job_id=job_id, done=done,
+                                           total=total, hash='', status='verifying messages'))
+                    return _verify(self.root, progress, cancel_event)
+                return _result(request_id, self._start_job(work))
             if method == 'health':
                 return _result(request_id, _health(self.root))
             if method == 'migrate_status':
@@ -2703,6 +2817,8 @@ class IPCServer:
                     self.root, params.get('name'), params.get('enabled')))
             if method == 'schedule_run':
                 return _result(request_id, self._start_schedule_run(params))
+            if method == 'schedule_oauth':
+                return _result(request_id, self._start_schedule_oauth(params))
             if method == 'summarize':
                 return _result(request_id, self._start_summarize(params))
             if method == 'cancel':
@@ -2719,8 +2835,23 @@ class IPCServer:
             return _error(request_id, 'INTERNAL_ERROR', type(exc).__name__ + ': ' + str(exc))
 
     def _shutdown(self):
-        for job in self._jobs.values():
+        """Cancel active jobs and give them a bounded chance to finish.
+
+        The shell may still kill the process after its own grace period; this
+        wait is what lets a cancellation complete a checkpoint, a database
+        transaction or a file copy before the process goes away.
+        """
+        active = [job for job in self._jobs.values() if not job['done']]
+        for job in active:
             job['cancel_event'].set()
+        deadline = _monotonic() + SHUTDOWN_JOIN_SECONDS
+        for job in active:
+            thread = job.get('thread')
+            if thread is None or not thread.is_alive():
+                continue
+            remaining = deadline - _monotonic()
+            if remaining > 0:
+                thread.join(remaining)
 
     def serve(self):
         for line in sys.stdin:

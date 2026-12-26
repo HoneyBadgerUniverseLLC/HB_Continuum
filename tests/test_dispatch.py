@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 import unittest,tempfile, json, sqlite3, io, contextlib
 from unittest import mock
 from pathlib import Path

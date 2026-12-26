@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Managed object repository: the archive's own copy of preserved material.
 
 Phase 1 of the managed-storage foundation. An archive can treat source material
@@ -258,6 +258,19 @@ def _mime_for(path):
     return guessed or 'application/octet-stream'
 
 
+class _BoundedSource:
+    """Limit a verified-file stream even if the source grows during sealing."""
+    def __init__(self, stream, limit):
+        self.stream, self.remaining = stream, limit
+
+    def read(self, size):
+        chunk = self.stream.read(min(size, self.remaining + 1))
+        if len(chunk) > self.remaining:
+            raise UnsafeSource('source grew beyond the approved byte limit')
+        self.remaining -= len(chunk)
+        return chunk
+
+
 class ObjectStore:
     """Content-addressed preservation store for one archive."""
 
@@ -342,7 +355,7 @@ class ObjectStore:
                  record_id=None, source_type=None, metadata=None,
                  chunk_size=DEFAULT_CHUNK, progress=None, cancel_event=None,
                  max_bytes=DEFAULT_MAX_BYTES, require_space=True,
-                 allow_inside=False):
+                 allow_inside=False, expected_hash=None, dedupe_source=False):
         """Preserve one file. Returns the object row plus ``deduplicated``."""
         source_path = Path(path).expanduser()
         self._guard_source(source_path, allow_inside=allow_inside)
@@ -367,19 +380,35 @@ class ObjectStore:
         object_id = secrets.token_hex(32)
         metadata = dict(metadata or {})
         try:
-            with open(source_path, 'rb') as source, open(staged, 'wb') as destination:
+            if expected_hash is not None:
+                flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+                         | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
+                opened = os.fdopen(os.open(source_path, flags), 'rb')
+            else:
+                opened = open(source_path, 'rb')
+            with opened as source, open(staged, 'wb') as destination:
+                if expected_hash is not None and not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise UnsafeSource('source is no longer a regular file')
+                stream = _BoundedSource(source, max_bytes) if expected_hash is not None else source
                 sealed = self.codec.seal(
-                    source, destination, object_id, chunk_size=chunk_size,
+                    stream, destination, object_id, chunk_size=chunk_size,
                     cancel_event=cancel_event, progress=progress)
                 destination.flush()
                 os.fsync(destination.fileno())
             content_hash = sealed['content_hash']
+            if sealed['size'] > max_bytes or (expected_hash is not None and content_hash != expected_hash):
+                raise UnsafeSource('source bytes changed or exceeded the approved limit')
             existing = self._by_content(content_hash)
             if existing is not None:
                 staged.unlink(missing_ok=True)
-                association = self._associate(existing['object_id'], original_name,
-                                              str(source_path), mime, kind, origin,
-                                              record_id, source_type, metadata)
+                if dedupe_source:
+                    association = self.associate(existing['object_id'], name=original_name,
+                        original_path=str(source_path), mime=mime or '', kind=kind,
+                        origin=origin, record_id=record_id, source_type=source_type, metadata=metadata)
+                else:
+                    association = self._associate(existing['object_id'], original_name,
+                                                  str(source_path), mime, kind, origin,
+                                                  record_id, source_type, metadata)
                 return {**existing, 'deduplicated': True, 'association_id': association}
             final = self.path_for(object_id)
             final.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

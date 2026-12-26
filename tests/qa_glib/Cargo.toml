@@ -1,0 +1,10 @@
+[package]
+name = "hb-glib-backport-qa"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+glib = { path = "../../src-tauri/vendor/glib-0.18.5" }
+
+[workspace]

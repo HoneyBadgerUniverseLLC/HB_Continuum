@@ -130,29 +130,19 @@ Verified on macOS Apple Silicon against the v2.0.0 tree:
   architecture (the release workflow does exactly that).
 - The Linux `.deb` declares its dependencies but has only been produced by CI.
 
-## Known dependency advisory
+## Known dependency advisory — 2.6.0 qualification
 
-Dependabot reports `GHSA-wrw7-89jp-8q8g` (unsoundness in `glib` iterator
-implementations) against `glib` 0.18.5 in `src-tauri/Cargo.lock`. The patched
-release is 0.20.0, which requires the GTK-rs 0.20 chain and therefore a Tauri
-dependency upgrade, not a version pin.
+GHSA-wrw7-89jp-8q8g / RUSTSEC-2024-0429 affects glib 0.15 through 0.19.
+Tauri 2.12.7 pins GTK-rs 0.18, so replacing glib with 0.20 alone is
+incompatible. Earlier qualifications excluded Linux desktop publication;
+v2.6.0 must not rely on that historical exclusion.
 
-`glib` enters the lock file through Tauri's GTK dependencies, which are compiled
-only for Linux desktop builds. The qualified macOS Apple Silicon build does not
-compile it, and no Linux desktop artifact is shipped or claimed.
-
-An upgrade was attempted and is not possible from this repository:
-
-```
-$ cargo update -p glib --precise 0.20.0
-error: failed to select a version for the requirement `glib = "^0.18"`
-required by package `gtk v0.18.2`
-... which satisfies dependency `gtk = "^0.18"` (locked to 0.18.2)
-... of package `tauri v2.12.7`
-```
-
-`tauri 2.12.7` pins `gtk ^0.18`, so `glib` cannot move to the patched 0.20.0
-without an upstream GTK-rs migration. The Dependabot alert is therefore
-dismissed as `not_used` with that rationale, not as fixed. Re-check before any
-Linux desktop packaging is attempted, and revisit when Tauri adopts GTK-rs 0.20
-or later.
+This qualification candidate includes the exact upstream pointer-mutability
+correction from gtk-rs-core PR #1343, backported to the checksum-verified
+MIT-licensed crates.io glib 0.18.5 archive. Cargo resolves the patched local
+crate, not the unmodified registry version. See src-tauri/vendor/GLIB-BACKPORT.md
+for provenance and the optimized Linux regression test. The version is
+intentionally unchanged for GTK-rs compatibility; version-only scanners may
+continue to report the advisory. Do not claim the backport is qualified until
+the optimized regression and exact Linux package gates pass. Replace the
+backport with the official patched dependency when Tauri upgrades GTK-rs.

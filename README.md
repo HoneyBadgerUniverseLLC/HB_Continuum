@@ -8,7 +8,7 @@ A local archive for email, documents and personal records. Keep copies of the or
 
 ## Getting started
 
-[Download v2.5.1](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.5.1) for Linux or Windows. Verify downloads against `SHA256SUMS.txt`. No macOS bundle was published for this release; see the source build instructions. Bundles are unsigned.
+[Download HB Continuum](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases). The [v2.5.1 release](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.5.1) contains Linux and Windows desktop and CLI packages. For macOS on Apple Silicon, the [v2.5.0 release](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.5.0) includes a DMG and CLI archive; v2.5.1 does not include macOS assets. Verify downloads against the checksum manifest for the corresponding release and consult the release notes for signing and platform qualification. Source build instructions are also available below.
 
 From a checkout with Python 3.12+ and SQLite FTS5:
 
@@ -22,6 +22,6 @@ Keep independent backups. Hashes detect changes, not authenticity. Exports and f
 
 [Tutorial](docs/TUTORIAL.md) | [CLI and build reference](docs/QUICK_REFERENCE.md) | [Installation](docs/PACKAGING.md) | [Encryption](docs/ENCRYPTION.md) | [Security](SECURITY.md) | [Platform testing](PLATFORM_QUALIFICATION.md) | [Roadmap](docs/ROADMAP.md)
 
-Honey Badger Universe LLC. [GPL-3.0-only](LICENSE). Prior MIT releases retain their original license rights. Copyright (c) 2026 Honey Badger Universe LLC.
+Honey Badger Universe LLC. [GPL-3.0-only](LICENSE). Prior MIT releases retain their [original license rights](LICENSE-MIT-LEGACY). Copyright (c) 2026 Honey Badger Universe LLC.
 
 [Contributor guidance](AGENTS.md) | [Community conduct](CODE_OF_CONDUCT.md)

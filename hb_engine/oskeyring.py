@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Operating-system credential store access with no plaintext fallback.
 
 Two features use the OS keychain: OAuth refresh tokens for scheduled IMAP sync
@@ -64,12 +64,38 @@ def store(service, account, secret):
         raise Unavailable(f'the credential store refused the secret: {exc}') from None
 
 
+def _secret_service_load(backend, service, account):
+    # SecretService.get_password may create a default collection or prompt to
+    # unlock it. A read must never create credentials or block on GUI consent.
+    from contextlib import closing
+    import secretstorage
+    with closing(secretstorage.dbus_init()) as connection:
+        try:
+            path = getattr(backend, 'preferred_collection',
+                           '/org/freedesktop/secrets/aliases/default')
+            collection = secretstorage.Collection(connection, path)
+        except secretstorage.exceptions.ItemNotFoundException:
+            return None
+        if collection.is_locked():
+            raise Unavailable('Unlock the system credential store before reading it.')
+        for item in collection.search_items(backend._query(service, account)):
+            if item.is_locked():
+                raise Unavailable('Unlock the system credential store before reading it.')
+            return item.get_secret().decode('utf-8')
+        return None
+
+
 def load(service, account):
     keyring = client()
     try:
+        backend = keyring.get_keyring()
+        if type(backend).__module__ == 'keyring.backends.SecretService':
+            return _secret_service_load(backend, service, account)
         return keyring.get_password(service, account)
-    except Exception as exc:
-        raise Unavailable(f'the credential store could not be read: {exc}') from None
+    except Unavailable:
+        raise
+    except Exception:
+        raise Unavailable('the credential store could not be read') from None
 
 
 def delete(service, account):

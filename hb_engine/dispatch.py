@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Local read-only email archive. No network access except explicit sync."""
 import shutil, argparse, hashlib, imaplib, logging, sqlite3, ssl, json, os, tempfile
 from contextlib import closing
@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from .db import connect as db_connect
 from pathlib import Path
 
-__version__ = '2.5.0'
+__version__ = '2.6.0'
 
 def valid_hash(value):
     return isinstance(value,str) and len(value)==64 and all(c in '0123456789abcdef' for c in value)
@@ -33,9 +33,7 @@ def verify_raw(conn, raw):
         if not valid_hash(h): bad.append(h); continue
         try:
             if store is not None:
-                if store.path(h).is_symlink(): bad.append(h); continue
-                data=store.read(h)
-                if hashlib.sha256(data).hexdigest()!=h: bad.append(h)
+                if not store.verify(h): bad.append(h)
                 continue
             path=raw/(h+'.eml')
             if path.is_symlink() or not path.is_file(): bad.append(h); continue
@@ -340,6 +338,9 @@ class Archive:
         except BaseException:
             self.db.close()
             raise
+    def close(self):
+        """Close the archive database; mirrors Catalog/Research/ObjectStore."""
+        self.db.close()
     def _migrate_safely(self):
         """Migrate under the archive lock, snapshotting an existing archive first.
 
@@ -945,7 +946,8 @@ class Archive:
         """List selectable mailboxes on the server. Read-only; makes no changes."""
         from .preferences import load
         prefs=load(self.root)
-        with imaplib.IMAP4_SSL(host, ssl_context=ssl.create_default_context(),
+        from .mail_tls import context
+        with imaplib.IMAP4_SSL(host, ssl_context=context(),
                                timeout=prefs['network_timeout']) as m:
             m.login(user,normalize_password(host,password))
             status,lines=m.list()
@@ -1064,14 +1066,28 @@ class Archive:
         password=normalize_password(host,password)
         from .preferences import load
         prefs=load(self.root)
-        with imaplib.IMAP4_SSL(host, ssl_context=ssl.create_default_context(), timeout=prefs['network_timeout']) as m:
-            if oauth_token is not None:
-                # An empty token must fail here rather than fall back to LOGIN.
-                from .oauth_local import xoauth2_bytes
-                payload=xoauth2_bytes(user,oauth_token)
-                m.authenticate('XOAUTH2',lambda _: payload)
-            else:
-                m.login(user,password)
+        from .mail_tls import context
+        with imaplib.IMAP4_SSL(host, ssl_context=context(), timeout=prefs['network_timeout']) as m:
+            try:
+                if oauth_token is not None:
+                    # An empty token fails closed; a challenge after the first response
+                    # receives an empty response as required by XOAUTH2.
+                    from .oauth_local import xoauth2_bytes
+                    payload=xoauth2_bytes(user,oauth_token)
+                    sent = False
+                    def response(_):
+                        nonlocal sent
+                        if sent:
+                            return b''
+                        sent = True
+                        return payload
+                    m.authenticate('XOAUTH2',response)
+                else:
+                    m.login(user,password)
+            except imaplib.IMAP4.abort:
+                raise
+            except imaplib.IMAP4.error:
+                raise MailAuthenticationError('IMAP authentication rejected') from None
             selected=m.select(quoted,readonly=True)
             if selected[0]!='OK': raise RuntimeError('Select failed')
             remote_count=None
@@ -1137,6 +1153,10 @@ MAX_IMAP_UID = 4294967295
 
 
 LIST_RE = None
+
+
+class MailAuthenticationError(imaplib.IMAP4.error):
+    """Authentication failed without retaining provider response text."""
 
 
 def normalize_password(host, password):
@@ -1449,7 +1469,8 @@ def main(argv=None):
                           'content_key_available':verified['content_key_available'],
                           'keychain_updated':remembered},indent=2))
         return 0
-    # Scheduled jobs must defer locked archives without password or keyring access.
+    # Scheduled jobs handle explicit opt-in Keychain unlock inside the scheduler;
+    # never route them through the interactive password prompt.
     if a.cmd=='schedule' and next((arg for arg in a.args if arg != '--allow-insecure-credential-fallback'), None) in ('tick','run'):
         from . import schedule
         schedule.main(['--archive',str(root),*a.args])

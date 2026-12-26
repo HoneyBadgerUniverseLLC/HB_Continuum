@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Deterministic entity registry across archive sources.
 
 Addresses and display names are extracted by parsing headers; no model is

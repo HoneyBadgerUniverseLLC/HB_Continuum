@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 """Inspect several archives and plan a consolidated destination.
 
 Consolidation has to answer "what would happen" before it changes anything, so
@@ -162,26 +162,40 @@ def inspect_source(path, password=None):
             research, 'SELECT count(*) FROM journal_entries WHERE deleted_at IS NULL')
         report['entities'] = _count(archive, 'SELECT count(*) FROM entities')
         report['summaries'] = _count(research, 'SELECT count(*) FROM summaries')
+        expected = {row[0] for row in archive.execute('SELECT hash FROM messages')}
+        observed = set()
         try:
-            store = RawStore(root, content_key=content)
-            for digest in store.digests():
-                report['raw_files'] += 1
-                try:
-                    report['raw_bytes'] += store.path(digest).stat().st_size
-                except OSError:
-                    pass
-                if not store.verify(digest):
-                    report['problems'].append(f'message copy failed verification: {digest}')
+            # RawStore's constructor creates the directory. Never invoke it
+            # against a missing source directory during read-only inspection.
+            raw_dir = root / 'raw'
+            if raw_dir.is_symlink():
+                raise RawStoreError('unsafe raw directory')
+            if raw_dir.is_dir():
+                store = RawStore(root, content_key=content)
+                for digest in store.digests():
+                    observed.add(digest)
+                    try:
+                        report['raw_bytes'] += store.path(digest).stat().st_size
+                    except OSError:
+                        pass
+                    if not store.verify(digest):
+                        report['problems'].append(f'message copy failed verification: {digest}')
         except (RawStoreError, OSError) as exc:
             report['problems'].append(f'raw store unreadable: {type(exc).__name__}')
-        if report['messages'] and not report['raw_files']:
+        report['raw_files'] = len(observed)
+        report['missing_raw'] = len(expected - observed)
+        report['unexpected_raw'] = len(observed - expected)
+        if expected and not observed:
             report['problems'].append('messages stored but no message copies found')
+        elif report['missing_raw']:
+            report['problems'].append(f"{report['missing_raw']} message copies missing")
+        if report['unexpected_raw']:
+            report['problems'].append(f"{report['unexpected_raw']} unexpected raw message copies")
         report['readable'] = True
     finally:
         for conn in connections.values():
             if conn is not None:
                 conn.close()
-    report['missing_raw'] = max(0, report['messages'] - report['raw_files'])
     return report
 
 
@@ -266,10 +280,50 @@ COLLISION_QUERIES = {
 }
 
 
+def _source_revision(path):
+    """Fingerprint database/descriptor bytes and nonempty WALs conservatively.
+
+    A surprising change (including a checkpoint) invalidates the migration
+    plan rather than silently reusing progress. Reads do not hash SHM locks.
+    """
+    root = Path(path).expanduser().resolve()
+    if (root / '.hb-rotation-pending').exists():
+        raise ConsolidationError(f'{root}: password rotation recovery required')
+    result = hashlib.sha256()
+    for name in (*DATABASES, '.hb-encryption.json',
+                 *(name + '-wal' for name in DATABASES)):
+        file = root / name
+        if file.is_symlink():
+            raise ConsolidationError(f'{root}: unsafe source database entry {name}')
+        result.update(name.encode('ascii') + b'\0')
+        if not file.exists() or (name.endswith('-wal') and file.stat().st_size == 0):
+            result.update(b'missing\n')
+            continue
+        if not file.is_file():
+            raise ConsolidationError(f'{root}: invalid source database entry {name}')
+        try:
+            with file.open('rb') as handle:
+                result.update(hashlib.file_digest(handle, 'sha256').digest())
+        except OSError as exc:
+            raise ConsolidationError(f'{root}: source changed or could not be read ({name})') from exc
+    return result.hexdigest()
+
+
+def _identity_digest(values):
+    """A stable fingerprint of unique content IDs without recording the IDs."""
+    result = hashlib.sha256()
+    for value in sorted(set(values)):
+        result.update(str(value).encode('ascii'))
+        result.update(b'\n')
+    return result.hexdigest()
+
+
 def preview(sources, destination=None, passwords=None, free_bytes=None):
     """Plan a consolidation. Creates nothing and modifies nothing."""
     passwords = passwords or {}
-    listing = inspect(list(sources), passwords)
+    sources = list(sources)
+    revisions = [_source_revision(source) for source in sources]
+    listing = inspect(sources, passwords)
     reports = listing['sources']
     if not any(report['readable'] for report in reports):
         raise ConsolidationError(
@@ -319,6 +373,8 @@ def preview(sources, destination=None, passwords=None, free_bytes=None):
         if clashes:
             collisions[kind] = clashes
 
+    if revisions != [_source_revision(source) for source in sources]:
+        raise ConsolidationError('source revision changed during preview; retry')
     unique_object_bytes = sum(object_sizes.values())
     unique_raw_bytes = sum(report['raw_bytes'] for report in reports
                            if report['readable'])
@@ -327,15 +383,18 @@ def preview(sources, destination=None, passwords=None, free_bytes=None):
         'destination': str(Path(destination).expanduser()) if destination else None,
         'sources': [{'path': report['path'], 'readable': report['readable'],
                      'locked': report['locked'], 'encrypted': report['encrypted'],
-                     'messages': report['messages'], 'objects': report['objects']}
-                    for report in reports],
+                     'messages': report['messages'], 'objects': report['objects'],
+                     'revision': revision}
+                    for report, revision in zip(reports, revisions)],
         'messages': {'copied': listing['totals']['messages'],
                      'unique': unique_messages,
-                     'duplicates': message_duplicates},
+                     'duplicates': message_duplicates,
+                     'identity': _identity_digest(seen_messages)},
         'objects': {'copied': listing['totals']['objects'],
                     'unique': len(object_sizes),
                     'duplicates': object_duplicates,
-                    'unique_bytes': unique_object_bytes},
+                    'unique_bytes': unique_object_bytes,
+                    'identity': _identity_digest(object_sizes)},
         'raw_bytes': unique_raw_bytes,
         'estimated_bytes': required,
         'free_bytes': free_bytes,
@@ -921,46 +980,79 @@ def _close_destination(archive, catalog, research, store):
 
 
 def validate(destination, plan=None, *, deep=True):
-    """Check the destination archive end to end. Read-only."""
+    """Check all required destination databases and approved content IDs."""
     root = Path(destination).expanduser().resolve()
-    report = {'destination': str(root), 'ok': True, 'problems': [],
+    report = {'destination': str(root), 'ok': False, 'problems': [],
               'databases': {}, 'objects': {}, 'coverage': {}}
     connections = {}
     try:
         for name in DATABASES:
             path = root / name
-            if not path.is_file():
+            if not path.is_file() or path.is_symlink():
+                report['problems'].append(f'{name}: required database missing or unsafe')
                 continue
-            conn = db_module.connect(path, readonly=True)
-            connections[name] = conn
-            ok = conn.execute('PRAGMA integrity_check').fetchone()[0] if conn else None
-            foreign = list(conn.execute('PRAGMA foreign_key_check')) if conn else []
-            report['databases'][name] = {'integrity': ok, 'foreign_key_errors': len(foreign)}
-            if ok != 'ok':
-                report['problems'].append(f'{name}: integrity check reported {ok}')
-            if foreign:
-                report['problems'].append(f'{name}: {len(foreign)} foreign key errors')
+            try:
+                conn = _ro(path, db_module.session_key(root))
+                connections[name] = conn
+                integrity = [row[0] for row in conn.execute('PRAGMA integrity_check')]
+                foreign = list(conn.execute('PRAGMA foreign_key_check'))
+                report['databases'][name] = {
+                    'integrity': 'ok' if integrity == ['ok'] else '; '.join(integrity),
+                    'foreign_key_errors': len(foreign)}
+                if integrity != ['ok']:
+                    report['problems'].append(f'{name}: integrity check failed')
+                if foreign:
+                    report['problems'].append(f'{name}: {len(foreign)} foreign key errors')
+            except Exception as exc:
+                report['problems'].append(f'{name}: database check failed ({type(exc).__name__})')
         archive = connections.get('archive.sqlite3')
         catalog = connections.get('catalog.sqlite3')
         if archive is not None:
-            messages = archive.execute('SELECT count(*) FROM messages').fetchone()[0]
-            indexed = archive.execute('SELECT count(*) FROM search').fetchone()[0]
-            report['coverage']['messages'] = messages
-            report['coverage']['message_index'] = indexed
-            if messages != indexed:
-                report['problems'].append(
-                    f'{messages} messages but {indexed} search rows')
+            try:
+                ids = {row[0] for row in archive.execute('SELECT hash FROM messages')}
+                indexed = archive.execute('SELECT count(*) FROM search').fetchone()[0]
+                report['coverage']['messages'] = len(ids)
+                report['coverage']['message_index'] = indexed
+                if len(ids) != indexed:
+                    report['problems'].append(f'{len(ids)} messages but {indexed} search rows')
+                if plan is not None and (len(ids) != plan['messages']['unique']
+                        or _identity_digest(ids) != plan['messages'].get('identity')):
+                    report['problems'].append('message identities differ from approved plan')
+                if deep:
+                    raw_dir = root / 'raw'
+                    if raw_dir.is_symlink():
+                        raise RawStoreError('unsafe raw directory')
+                    raw = RawStore(root) if raw_dir.is_dir() else None
+                    stored = set(raw.digests()) if raw else set()
+                    if ids != stored:
+                        report['problems'].append(
+                            f'raw message identity mismatch: {len(ids - stored)} missing, '
+                            f'{len(stored - ids)} unexpected')
+                    corrupt = sum(not raw.verify(digest) for digest in ids & stored)
+                    if corrupt:
+                        report['problems'].append(f'{corrupt} preserved message copies failed verification')
+            except Exception as exc:
+                report['problems'].append(f'message validation failed ({type(exc).__name__})')
         if catalog is not None:
-            records = catalog.execute('SELECT count(*) FROM records').fetchone()[0]
-            indexed = catalog.execute('SELECT count(*) FROM record_search').fetchone()[0]
-            report['coverage']['records'] = records
-            report['coverage']['record_index'] = indexed
-            if records != indexed:
-                report['problems'].append(f'{records} records but {indexed} index rows')
+            try:
+                records = catalog.execute('SELECT count(*) FROM records').fetchone()[0]
+                indexed = catalog.execute('SELECT count(*) FROM record_search').fetchone()[0]
+                ids = {row[0] for row in catalog.execute('SELECT content_hash FROM objects')}
+                report['coverage']['records'] = records
+                report['coverage']['record_index'] = indexed
+                report['coverage']['objects'] = len(ids)
+                if records != indexed:
+                    report['problems'].append(f'{records} records but {indexed} index rows')
+                if plan is not None and (len(ids) != plan['objects']['unique']
+                        or _identity_digest(ids) != plan['objects'].get('identity')):
+                    report['problems'].append('object identities differ from approved plan')
+            except Exception as exc:
+                report['problems'].append(f'catalog validation failed ({type(exc).__name__})')
     finally:
         for conn in connections.values():
             if conn is not None:
                 conn.close()
+    report['ok'] = not report['problems']
     return report
 
 
@@ -1005,6 +1097,10 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
     if approve(plan) is not True:
         raise ConsolidationError('consolidation was not approved; nothing was written')
 
+    if any(_source_revision(source) != approved['revision']
+           for source, approved in zip(sources, plan['sources'])):
+        raise ConsolidationError('source revision changed after approval; nothing was written')
+
     root, resuming = _prepare_destination(destination, encrypt=encrypt, password=password)
     encrypted = (root / '.hb-encryption.json').is_file()
     if encrypted and not encrypt and password is None:
@@ -1027,6 +1123,12 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                 state = {'created_at': _now(), 'completed': [],
                          'maps': {}, 'counts': {}, 'encrypted': encrypted}
             if previous is not None:
+                if state.get('status') == 'complete':
+                    raise ConsolidationError('completed consolidation destination cannot be resumed')
+                for field in ('sources', 'messages', 'objects'):
+                    if previous.get(field) != plan.get(field):
+                        raise ConsolidationError(
+                            'approved source content or plan changed; choose a new destination')
                 plan = previous
             state['plan'] = {'sources': plan['sources'], 'messages': plan['messages'],
                              'objects': plan['objects']}
@@ -1039,7 +1141,19 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                 completed.add(f'{stage}:{key}')
                 _write_state(catalog.db, plan, state)
 
-            for source, source_report in zip(sources, readable):
+            def cancelled():
+                if cancel_event is None or not cancel_event.is_set():
+                    return None
+                state['status'] = 'cancelled'
+                _write_state(catalog.db, plan, state)
+                return {'status': 'cancelled', 'destination': str(root),
+                        'completed': sorted(completed), 'plan': plan}
+
+            for source, source_report, approved_source in zip(sources, readable, plan['sources']):
+                if (stopped := cancelled()) is not None:
+                    return stopped
+                if _source_revision(source) != approved_source['revision']:
+                    raise ConsolidationError('source revision changed after approval; choose a new destination')
                 conns = _open_source(source, source_report,
                                      passwords.get(str(source.expanduser())))
                 try:
@@ -1051,11 +1165,15 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                         mark('messages', key, counts)
                         if progress is not None:
                             progress('messages', key, counts)
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'catalog:{key}' not in completed:
                         counts = _copy_catalog(conns, catalog)
                         mark('catalog', key, counts)
                         if progress is not None:
                             progress('catalog', key, counts)
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'objects:{key}' not in completed:
                         counts = _copy_objects(conns, store)
                         if counts.pop('map', None):
@@ -1063,19 +1181,25 @@ def execute(sources, destination, *, approve=None, passwords=None, encrypt=False
                         mark('objects', key, counts)
                         if progress is not None:
                             progress('objects', key, counts)
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'entities:{key}' not in completed:
                         mark('entities', key, _copy_entities(conns, archive, state))
+                    if (stopped := cancelled()) is not None:
+                        return stopped
                     if f'research:{key}' not in completed:
                         mark('research', key, _copy_research(conns, research, state))
                 finally:
                     _close_source(conns)
-                if cancel_event is not None and cancel_event.is_set():
-                    state['status'] = 'cancelled'
-                    _write_state(catalog.db, plan, state)
-                    return {'status': 'cancelled', 'destination': str(root),
-                            'completed': sorted(completed), 'plan': plan}
+                if _source_revision(source) != approved_source['revision']:
+                    raise ConsolidationError('source revision changed during migration; choose a new destination')
+                if (stopped := cancelled()) is not None:
+                    return stopped
 
-            if 'index' not in completed:
+            if any(_source_revision(source) != approved['revision']
+                   for source, approved in zip(sources, plan['sources'])):
+                raise ConsolidationError('source revision changed before final validation; choose a new destination')
+            if 'index:destination' not in completed:
                 archive.reindex()
                 catalog.reindex()
                 mark('index', 'destination',

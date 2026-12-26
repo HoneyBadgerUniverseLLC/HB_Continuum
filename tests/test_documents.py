@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (c) 2026 Honey Badger Universe
+# Copyright (c) 2026 Honey Badger Universe LLC
 import json, tempfile, unittest
 from unittest import mock
 from pathlib import Path
@@ -62,6 +62,64 @@ class DocumentImportTests(unittest.TestCase):
             self.root, {'type': 'rule', 'kind': 'text', 'value': 'supplier'},
             sources=('facebook',))
         self.assertTrue(any(item['source'] == 'document' for item in advanced['items']))
+
+    def test_real_pdf_import_and_search_with_patched_dependency(self):
+        # A generated benign PDF avoids distributing any external document.
+        import importlib.metadata
+        try:
+            import pypdf
+        except ImportError:
+            self.skipTest('optional pypdf not installed')
+        from pypdf.generic import (DecodedStreamObject,
+                                   DictionaryObject, NameObject)
+        self.assertEqual(importlib.metadata.version('pypdf'), '7.2.0')
+        writer = pypdf.PdfWriter()
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject({NameObject('/Type'): NameObject('/Font'),
+                                 NameObject('/Subtype'): NameObject('/Type1'),
+                                 NameObject('/BaseFont'): NameObject('/Helvetica')})
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): font})})
+        stream = DecodedStreamObject()
+        stream.set_data(b'BT /F1 12 Tf 72 720 Td (Continuum cobalt PDF fixture) Tj ET')
+        page[NameObject('/Contents')] = writer._add_object(stream)
+        source = self.sources / 'generated.pdf'
+        with source.open('wb') as handle:
+            writer.write(handle)
+        result = import_files([str(source)], self.root)
+        self.assertEqual(result['records_imported'], 1)
+        self.assertEqual(result['extraction_failures'], 0)
+        hits = search_unified(self.root, 'cobalt', sources=('document',))
+        self.assertTrue(any('generated.pdf' in str(item) for item in hits))
+
+    def test_pdf_worker_timeout_and_invalid_output_fail_closed(self):
+        import subprocess
+        from unittest import mock
+        from hb_engine import documents
+        if documents.extractor_name('.pdf') is None:
+            self.skipTest('optional pypdf not installed')
+        with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('pdf', 1)):
+            with self.assertRaisesRegex(documents.DocumentError, 'TimeoutExpired'):
+                documents.extract_bytes('.pdf', b'synthetic input')
+        fake = subprocess.CompletedProcess([], 0, stdout=b'{"text":"test","pages":[{"page":0}]}')
+        with mock.patch('subprocess.run', return_value=fake):
+            with self.assertRaisesRegex(documents.DocumentError, 'invalid response'):
+                documents.extract_bytes('.pdf', b'synthetic input')
+
+    def test_pdf_worker_preserves_truncation_flag(self):
+        import subprocess
+        import json
+        from unittest import mock
+        from hb_engine import documents
+        if documents.extractor_name('.pdf') is None:
+            self.skipTest('optional pypdf not installed')
+        response = subprocess.CompletedProcess([], 0, stdout=json.dumps(
+            {'text': 'x' * 11, 'pages': []}).encode())
+        with mock.patch.object(documents, 'MAX_TEXT_CHARS', 10), mock.patch(
+                'subprocess.run', return_value=response):
+            result = documents.extract_bytes('.pdf', b'synthetic input')
+        self.assertTrue(result['truncated'])
+        self.assertEqual(len(result['text']), 10)
 
     def test_reimport_skips_unchanged_and_preserves_revisions(self):
         first = import_files([str(self.sources / 'notes.txt')], self.root)
@@ -196,3 +254,63 @@ class OcrTests(unittest.TestCase):
                                                 tools={'tesseract': 'tesseract'})
         self.assertEqual(extracted['extractor'], 'ocr')
         self.assertIn('recognised text', extracted['text'])
+
+
+    def test_ocr_pipe_bounds_output_and_time(self):
+        import sys
+        import time
+        from hb_engine.documents import _run_ocr_pipe, DocumentError
+        echo = [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())']
+        self.assertEqual(_run_ocr_pipe(echo, b'fixture', time.monotonic() + 5, 20), b'fixture')
+        with self.assertRaises(DocumentError):
+            _run_ocr_pipe(echo, b'x' * 100000, time.monotonic() + 5, 10)
+        with self.assertRaisesRegex(DocumentError, 'time limit'):
+            _run_ocr_pipe([sys.executable, '-c', 'import time; time.sleep(10)'],
+                          b'', time.monotonic() + 0.2, 20)
+
+    def test_ocr_pdf_streams_pages_under_one_deadline(self):
+        from hb_engine import documents
+        from unittest import mock
+        png = b'\x89PNG\r\n\x1a\n' + b'fixture'
+        with mock.patch.object(documents, '_run_ocr_pipe', side_effect=[
+                png, b'page one', png, b'page two']) as run:
+            text, pages = documents._ocr_pdf(b'fixture', {
+                'pdftoppm': 'pdftoppm', 'tesseract': 'tesseract'}, 2)
+        self.assertEqual(text, 'page one\n\npage two')
+        self.assertEqual([p['page'] for p in pages], [1, 2])
+        calls = [c.args for c in run.call_args_list]
+        self.assertEqual(calls[0][0][-1], '-')
+        self.assertEqual(calls[1][0][1:3], ['stdin', 'stdout'])
+        self.assertEqual(calls[0][1], b'fixture')
+        self.assertEqual(calls[1][1], png)
+        self.assertEqual(len({c[2] for c in calls}), 1)
+
+    def test_real_image_ocr_stdin_blank_fixture(self):
+        import shutil
+        from hb_engine import documents
+        tool = shutil.which('tesseract')
+        if not tool:
+            self.skipTest('local tesseract not installed')
+        image = b'P5\n100 100\n255\n' + bytes([255]) * 10000
+        self.assertFalse(documents._ocr_image(image, '.pgm', {'tesseract': tool}).strip())
+
+
+    def test_blank_pdf_worker_page_count_drives_ocr(self):
+        import io
+        from unittest import mock
+        from hb_engine import documents
+        try:
+            import pypdf
+        except ImportError:
+            self.skipTest('optional pypdf not installed')
+        writer = pypdf.PdfWriter()
+        for _ in range(2):
+            writer.add_blank_page(width=100, height=100)
+        stream = io.BytesIO()
+        writer.write(stream)
+        raw = stream.getvalue()
+        with mock.patch.object(documents, '_ocr_pdf', return_value=('OCR fixture', [])) as run:
+            result = documents.extract_bytes('.pdf', raw, ocr=True, tools={'fake': True})
+        run.assert_called_once_with(raw, {'fake': True}, 2)
+        self.assertEqual(result['extractor'], 'ocr')
+        self.assertEqual(result['text'], 'OCR fixture')
