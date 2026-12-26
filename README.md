@@ -12,7 +12,7 @@ A local archive for email, documents and personal records. Keep copies of the or
 
 ## Getting started
 
-[Download v2.5.1](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.5.1) for Linux or Windows. Verify downloads against `SHA256SUMS.txt`. No macOS bundle was published for this release; see the source build instructions. Bundles are unsigned.
+[Download HB Continuum](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases). The [v2.5.1 release](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.5.1) contains Linux and Windows desktop and CLI packages. For macOS on Apple Silicon, the [v2.5.0 release](https://github.com/HoneyBadgerUniverseLLC/HB_Continuum/releases/tag/v2.5.0) includes a DMG and CLI archive; v2.5.1 does not include macOS assets. Verify downloads against the checksum manifest for the corresponding release and consult the release notes for signing and platform qualification. Source build instructions are also available below.
 
 From a checkout with Python 3.12+ and SQLite FTS5:
 
