@@ -26,6 +26,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+      # Exercise real PDF extraction on one matrix leg while retaining
+      # standard-library-only qualification on the others.
+      - name: Install optional PDF extractor
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        run: python -m pip install "$(grep '^pypdf' requirements-optional.txt)"
       - name: Compile
         run: python -m compileall -q hb_engine tests scripts dispatch.py desktop.py
       - name: Tests

@@ -268,7 +268,10 @@ def main(argv=None):
     elif a.cmd=='oauth-login':
         from .oauth_local import OAuthError
         try:
-            print(json.dumps(oauth_authorize(root,a.name,a.client_file)))
+            oauth_authorize(root,a.name,a.client_file)
+            # Never serialize the authorization result or credential bundle.
+            # Preserve the CLI's public success envelope explicitly.
+            print(json.dumps({'name': a.name, 'authorized': True, 'enabled': False}))
         except (OAuthError, SyncBusy):
             print('OAuth authorization could not complete; check client configuration, consent, and profile status.',file=sys.stderr)
             return 1

@@ -5,6 +5,7 @@
 sqlcipher3>=0.6,<0.7
 # PDF and DOCX text extraction:
 # Minimum patched release for GHSA-vxwm-8m4v-3m2w (CVE-2026-150312).
+# Keep the 2.6.0 candidate at the qualified dependency version.
 pypdf==7.2.0
 python-docx>=1.1,<2
 # OS credential store for scheduled synchronization:

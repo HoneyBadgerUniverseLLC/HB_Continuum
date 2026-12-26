@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import json
+import io
+from contextlib import redirect_stdout, redirect_stderr
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -28,6 +30,29 @@ class ScheduledOAuthTests(unittest.TestCase):
         self.assertFalse(p['enabled'])
         self.assertNotIn('synthetic-refresh',(self.root/'schedule.json').read_text())
         self.assertNotIn('synthetic-client-secret',(self.root/'schedule.json').read_text())
+    def test_cli_authorization_output_is_allowlisted(self):
+        # Even an unexpected credential-bearing return value must never be
+        # serialized by the CLI. No actual OAuth endpoint or OS store is used.
+        output, errors = io.StringIO(), io.StringIO()
+        response = dict(self.bundle, name='gmail', authorized=True, enabled=False)
+        with mock.patch.object(schedule, 'oauth_authorize', return_value=response) as authorize, redirect_stdout(output), redirect_stderr(errors):
+            result = schedule.main(['--archive', str(self.root), 'oauth-login', 'gmail', '--client-file', 'fake.json'])
+        authorize.assert_called_once_with(self.root.resolve(), 'gmail', 'fake.json')
+        self.assertIsNone(result)
+        self.assertEqual(json.loads(output.getvalue()), {'name': 'gmail', 'authorized': True, 'enabled': False})
+        self.assertEqual(errors.getvalue(), '')
+        self.assertNotIn('synthetic-refresh', output.getvalue())
+        self.assertNotIn('synthetic-client-secret', output.getvalue())
+
+    def test_cli_authorization_failure_never_prints_secret(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(schedule, 'oauth_authorize', side_effect=oauth_local.OAuthError('synthetic-private-token')), redirect_stdout(output), redirect_stderr(errors):
+            result = schedule.main(['--archive', str(self.root), 'oauth-login', 'gmail', '--client-file', 'fake.json'])
+        self.assertEqual(result, 1)
+        self.assertEqual(output.getvalue(), '')
+        self.assertIn('OAuth authorization could not complete', errors.getvalue())
+        self.assertNotIn('synthetic-private-token', errors.getvalue())
+
     def test_enabled_profile_cannot_authorize(self):
         schedule.write_json(self.root/'schedule.json',{'gmail':dict(self.p,enabled=True)})
         with mock.patch.object(mail_auth,'authorize') as login:
