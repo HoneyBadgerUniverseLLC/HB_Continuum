@@ -1,5 +1,9 @@
 # Contributing to HB Continuum
 
+## Contribution target
+
+Open an issue first to agree on a contribution branch. If an existing development or maintenance branch is appropriate, branch from it and target it in your pull request; otherwise the maintainer will confirm the base. Do not assume the default branch is the right target. Do not target a stable release branch without maintainer agreement. The stable `main` branch requires pull requests for everyone, including the maintainer; force pushes and deletion are blocked. Existing CI and review requirements apply. Releases and golden versions remain maintainer decisions. For common guidance, see the [shared contribution policy](https://github.com/HoneyBadgerUniverseLLC/.github/blob/main/CONTRIBUTING.md).
+
 Public, operational FOSS project. Preserve explicit limitations; do not claim verified restoration, certified chain of custody or safe server deletion.
 
 Use synthetic EML and isolated test archives only. Never commit real messages, credentials, exports or mailbox identifiers. Preserve read-only IMAP behavior, original-byte hashing and provenance; distinguish integrity checks from authenticity. Run `python3 -m unittest discover -s tests -v` and explicitly report untested live IMAP, GUI and recovery paths. Include regression tests for malformed input, failure recovery and privacy-sensitive changes. Keep documentation aligned with actual behavior.
@@ -73,7 +77,7 @@ new errors.
 
 ## Branch strategy
 
-Branch from `main`, keep the change focused, and open a pull request. `main`
+Confirm the contribution target in an issue, branch from it, keep the change focused, and open a pull request. `main`
 accepts squash merges only, requires linear history, and runs the full CI
 matrix before merge. Use conventional commit prefixes (`fix:`, `feat:`,
 `docs:`, `chore:`, `test:`) and describe what was verified, not what is hoped.
